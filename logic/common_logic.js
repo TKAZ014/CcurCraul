@@ -1,6 +1,5 @@
 ﻿// ===================================================================
 // 判断ロジック共通ユーティリティ
-// ページコンテキストに window.ConcurLogic として公開される
 // ===================================================================
 (function () {
   window.ConcurLogic = window.ConcurLogic || {};
@@ -12,21 +11,17 @@
     return match ? match[1].trim() : String(text).trim();
   };
 
-  // ルール配列(matchedRules)から、画面に表示する候補リストを作る
-  window.ConcurLogic.buildCandidates = function (matchedRules) {
-    const candidates = [];
-    matchedRules.forEach(rule => {
-      (rule.targets || []).forEach(t => {
-        const codeVal = String(t.code || "").trim();
-        const textVal = String(t.displayText || t.name || "").trim();
-        if (codeVal !== "" || textVal !== "") {
-          const uniqueKey = codeVal || textVal;
-          if (!candidates.some(c => (c.code || c.name) === uniqueKey)) {
-            candidates.push({ code: codeVal, name: textVal || codeVal });
-          }
-        }
-      });
+  // 税区分行(所管/経費区分系 or 財源/目的系)から、
+  // 対象者区分に応じた税区分候補一覧(重複なし)を作る
+  window.ConcurLogic.extractZeiCandidates = function (rows, taishoKubun) {
+    const fieldName = (taishoKubun === "学生・学外者") ? "税_学外者学生" : "税_教職員等";
+    const list = [];
+    rows.forEach(r => {
+      const val = String(r[fieldName] || "").trim();
+      if (val && !list.some(c => c.name === val)) {
+        list.push({ code: window.ConcurLogic.extractCode(val), name: val });
+      }
     });
-    return candidates;
+    return list;
   };
 })();

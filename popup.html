@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <style>
     body {
-      width: 240px;
+      width: 260px;
       padding: 12px;
       font-family: sans-serif;
     }
     button {
       width: 100%;
       padding: 8px 10px;
-      margin-bottom: 8px;
+      margin-bottom: 4px;
       border: 1px solid #0078d4;
       background-color: #0078d4;
       color: white;
@@ -26,6 +26,7 @@
     #btn-prepare {
       background-color: #107c41;
       border-color: #107c41;
+      margin-bottom: 10px;
     }
     #btn-prepare:hover {
       background-color: #0b582e;
@@ -33,25 +34,27 @@
     #btn-all {
       background-color: #d83b01;
       border-color: #d83b01;
+      margin-bottom: 2px;
     }
     #btn-all:hover {
       background-color: #a82d00;
     }
-    hr {
-      border: none;
-      border-top: 1px solid #ccc;
-      margin: 8px 0 12px 0;
+    .shortcut-hint {
+      display: block;
+      text-align: center;
+      font-size: 11px;
+      color: #666;
+      margin-top: 2px;
     }
   </style>
 </head>
 <body>
   <button id="btn-prepare">入力準備 (コード一括選択)</button>
-  <button id="btn-all">３つとも入力補助</button>
-  <hr>
-  <button id="btn-kanjo">勘定科目を設定</button>
-  <button id="btn-zeikubun">税区分を設定</button>
-  <button id="btn-keitaibetsu">形態別科目を設定</button>
 
+  <button id="btn-all">３つとも入力補助</button>
+  <span class="shortcut-hint">ショートカット: Ctrl + Shift + Z</span>
+
+  <script src="core.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
