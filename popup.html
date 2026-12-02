@@ -1,0 +1,57 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body {
+      width: 240px;
+      padding: 12px;
+      font-family: sans-serif;
+    }
+    button {
+      width: 100%;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      border: 1px solid #0078d4;
+      background-color: #0078d4;
+      color: white;
+      border-radius: 4px;
+      font-weight: bold;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover {
+      background-color: #005a9e;
+    }
+    #btn-prepare {
+      background-color: #107c41;
+      border-color: #107c41;
+    }
+    #btn-prepare:hover {
+      background-color: #0b582e;
+    }
+    #btn-all {
+      background-color: #d83b01;
+      border-color: #d83b01;
+    }
+    #btn-all:hover {
+      background-color: #a82d00;
+    }
+    hr {
+      border: none;
+      border-top: 1px solid #ccc;
+      margin: 8px 0 12px 0;
+    }
+  </style>
+</head>
+<body>
+  <button id="btn-prepare">入力準備 (コード一括選択)</button>
+  <button id="btn-all">３つとも入力補助</button>
+  <hr>
+  <button id="btn-kanjo">勘定科目を設定</button>
+  <button id="btn-zeikubun">税区分を設定</button>
+  <button id="btn-keitaibetsu">形態別科目を設定</button>
+
+  <script src="popup.js"></script>
+</body>
+</html>

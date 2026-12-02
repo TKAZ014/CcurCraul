@@ -1,0 +1,15 @@
+﻿{
+  "manifest_version": 3,
+  "name": "Concur旅費計算室入力補助",
+  "version": "1.0",
+  "description": "SAP Concurの入力を補助する拡張機能",
+
+  "action": {
+    "default_popup": "popup.html"
+  },
+
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ]
+}
