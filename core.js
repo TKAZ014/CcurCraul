@@ -481,11 +481,14 @@ async function injectedConcurAssistant(mode, rulesBundle) {
   const keitaiResult = window.ConcurLogic.extractKeitaibetsuCandidates(kamokuRows, kanjoCode);
   let keitaiCode = null; // null = 形態別科目を設定しない（該当データなし）
 
-  if (keitaiResult.candidates.length === 0 && !keitaiResult.hasEmptyRow) {
+  if (keitaiResult.candidates.length === 0) {
+    // 実際の候補が無い（空行だけ、または何も無い）→ 何も聞かずスキップ
     keitaiCode = null;
   } else if (keitaiResult.candidates.length === 1 && !keitaiResult.hasEmptyRow) {
+    // 候補が1件だけで、かつ「入力しない」を選ぶ余地(空行)が無い → 自動確定
     keitaiCode = keitaiResult.candidates[0].code;
   } else {
+    // 候補が複数、または「候補1件 + 入力しない余地」がある → ポップアップで選ばせる
     const popupCandidates = [...keitaiResult.candidates, { code: SKIP_VALUE, name: "入力しない" }];
     const header = `<div><strong>【勘定科目】</strong> ${escapeHtml(kanjoDisplay)}</div>`;
     const selected = await showCheckboxModal("② 形態別科目の選択", header, popupCandidates);
