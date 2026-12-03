@@ -5,11 +5,11 @@
 // ===================================================================
 
 const RULE_FILES = {
-  himoku: 'rules_himoku.json',
-  kamoku: 'rules_kamoku.json',
-  fukazei: 'rules_fukazei.json',
-  zeireigai: 'rules_zeireigai.json',
-  kazei: 'rules_kazei.json'
+  himoku: 'rules/rules_himoku.json',
+  kamoku: 'rules/rules_kamoku.json',
+  fukazei: 'rules/rules_fukazei.json',
+  zeireigai: 'rules/rules_zeireigai.json',
+  kazei: 'rules/rules_kazei.json'
 };
 
 async function fetchRuleArray(fileName) {
@@ -424,6 +424,37 @@ async function injectedConcurAssistant(mode, rulesBundle) {
     return true;
   }
 
+  // フィールドを空欄にする処理（形態別科目が「入力しない」の場合に使用）
+  async function clearFieldValue(fieldSuffixes, jsonFileName) {
+    const el = findTargetElement(fieldSuffixes);
+    if (!el) {
+      // 対象フィールドが見つからない場合は、元々空欄とみなし何もしない
+      return true;
+    }
+
+    if (el.tagName.toLowerCase() === 'select') {
+      el.value = "";
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+
+    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+
+    el.focus();
+    el.click();
+    await sleep(100);
+
+    nativeSetter.call(el, "");
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    await sleep(50);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+
+    el.blur();
+    await sleep(100);
+
+    return true;
+  }
+
   // =================================================================
   // ここから新しい判断フロー（ALLモードのみ）
   // =================================================================
@@ -552,8 +583,12 @@ async function injectedConcurAssistant(mode, rulesBundle) {
   const ok2 = await autoSetFieldValue(["Custom13Name", "TaxCode", "TaxCodeName", "Tax"], zeiCode, "税区分判定結果", true);
   if (!ok2) return;
 
-  if (keitaiCode === null || keitaiCode === SKIP_VALUE) return;
-
   await sleep(800);
-  await autoSetFieldValue(["Custom14Name"], keitaiCode, rulesBundle.kamoku.fileName, true);
+
+  if (keitaiCode === null || keitaiCode === SKIP_VALUE) {
+    // 形態別科目を設定しない場合は、画面の形態別科目欄を積極的に空にする
+    await clearFieldValue(["Custom14Name"], rulesBundle.kamoku.fileName);
+  } else {
+    await autoSetFieldValue(["Custom14Name"], keitaiCode, rulesBundle.kamoku.fileName, true);
+  }
 }
