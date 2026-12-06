@@ -1,32 +1,20 @@
 ﻿{
   "manifest_version": 3,
-  "name": "Concur旅費計算室入力補助",
-  "version": "2.0",
-  "description": "SAP Concurの入力を補助する拡張機能",
-
+  "name": "Concur旅費入力補助バッチ",
+  "version": "1.0",
+  "description": "検索結果一覧の全レポート・全明細を自動巡回し、旅費の勘定科目/税区分/形態別科目を自動入力してログを出力します。",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["https://apj1.concursolutions.com/*"],
   "action": {
-    "default_popup": "popup.html"
+    "default_title": "Concur旅費入力補助バッチを起動"
   },
-
   "background": {
     "service_worker": "background.js"
   },
-
-  "commands": {
-    "run-all-assist": {
-      "suggested_key": {
-        "default": "Ctrl+Shift+Z"
-      },
-      "description": "３つとも入力補助を実行"
+  "web_accessible_resources": [
+    {
+      "resources": ["config.json"],
+      "matches": ["<all_urls>"]
     }
-  },
-
-  "permissions": [
-    "activeTab",
-    "scripting"
-  ],
-
-  "host_permissions": [
-    "https://apj1.concursolutions.com/*"
   ]
 }
