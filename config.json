@@ -1,0 +1,8 @@
+﻿{
+  "maxReports": 1,
+  "maxExpenseLines": 0,
+  "dryRun": true,
+  "stopOnExpenseTypeTimeout": true,
+  "fallbackTaishoKubun": "教職員等",
+  "noTaxCode": "91"
+}
