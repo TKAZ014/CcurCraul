@@ -7,7 +7,14 @@ window.RyohiApp = window.RyohiApp || {};
 
 (() => {
   const { CONFIG } = window.RyohiApp.config;
-  const { sleep, simulateExtClick, waitForCondition, isReportDetailScreen } = window.RyohiApp.dom;
+  const {
+    sleep,
+    simulateExtClick,
+    waitForCondition,
+    isReportDetailScreen,
+    getNewSuppressedNativeDialogs,
+    getSuppressedNativeDialogCount,
+  } = window.RyohiApp.dom;
   const {
     getVisibleReportRows,
     getReportGridColumnMap,
@@ -23,7 +30,7 @@ window.RyohiApp = window.RyohiApp || {};
     logDiagnostics,
   } = window.RyohiApp.extractor;
   const { decideAssistantPlan } = window.RyohiApp.ruleEngine;
-  const { autoSetFieldValue, clearFieldValue, clickSaveExpenseButton } = window.RyohiApp.inputEngine;
+  const { findTargetElement, autoSetFieldValue, clearFieldValue, clickSaveExpenseButton } = window.RyohiApp.inputEngine;
 
   function formatCsvRow(values) {
     return values.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",") + "\r\n";
@@ -36,6 +43,25 @@ window.RyohiApp = window.RyohiApp || {};
     return `入力補助ログ_${ts}.csv`;
   }
 
+  function readCurrentFieldDisplayValue(fieldSuffixes) {
+    const el = findTargetElement(fieldSuffixes);
+    if (!el) return "";
+    if (el.tagName && el.tagName.toLowerCase() === "select") {
+      const opt = el.options[el.selectedIndex];
+      return (opt ? opt.text.trim() : "") || el.value || "";
+    }
+    return (el.value || "").trim();
+  }
+
+  // ★追加: 直前に記録したsuppressedNativeDialogsの件数から増えた分だけを取り出し、
+  // ログの「詳細」列に付記するための注記文字列を作る。
+  function buildSuppressedDialogNote(sinceCount) {
+    const newDialogs = getNewSuppressedNativeDialogs(sinceCount);
+    if (newDialogs.length === 0) return "";
+    const texts = newDialogs.map((d) => `[${d.type}] ${d.message}`);
+    return `ブラウザ標準ダイアログを検出・自動応答(${newDialogs.length}件): ${texts.join(" / ")}`;
+  }
+
   const LOG_COLUMNS = [
     "レポートNo",
     "明細No",
@@ -44,9 +70,15 @@ window.RyohiApp = window.RyohiApp || {};
     "対象者区分",
     "対象者区分判定理由",
     "経費タイプ",
+    "財源",
+    "国内/国外",
+    "目的",
     "勘定科目コード",
-    "形態別科目コード",
+    "勘定科目(画面表示値)",
     "税区分コード",
+    "税区分(画面表示値)",
+    "形態別科目コード",
+    "形態別科目(画面表示値)",
     "自動選択項目",
     "保存状態",
     "ステータス",
@@ -64,29 +96,58 @@ window.RyohiApp = window.RyohiApp || {};
         saveStatus: "対象外",
         formDetails,
         plan: null,
+        fieldDisplayValues: { kanjo: "", zei: "", keitai: "" },
       };
     }
 
     const r1 = await autoSetFieldValue(["Custom12Name"], plan.kanjoCode, true);
+    const kanjoDisplayAfter1 = readCurrentFieldDisplayValue(["Custom12Name"]);
     if (!r1.success) {
-      return { status: "エラー", detail: `勘定科目: ${r1.message}`, saveStatus: "未保存", formDetails, plan };
+      return {
+        status: "エラー",
+        detail: `勘定科目: ${r1.message}`,
+        saveStatus: "未保存",
+        formDetails,
+        plan,
+        fieldDisplayValues: { kanjo: kanjoDisplayAfter1, zei: "", keitai: "" },
+      };
     }
     await sleep(800);
 
     const r2 = await autoSetFieldValue(["Custom13Name", "TaxCode", "TaxCodeName", "Tax"], plan.zeiCode, true);
+    const zeiDisplayAfter2 = readCurrentFieldDisplayValue(["Custom13Name", "TaxCode", "TaxCodeName", "Tax"]);
     if (!r2.success) {
-      return { status: "エラー", detail: `税区分: ${r2.message}`, saveStatus: "未保存", formDetails, plan };
+      return {
+        status: "エラー",
+        detail: `税区分: ${r2.message}`,
+        saveStatus: "未保存",
+        formDetails,
+        plan,
+        fieldDisplayValues: { kanjo: kanjoDisplayAfter1, zei: zeiDisplayAfter2, keitai: "" },
+      };
     }
     await sleep(800);
 
+    let keitaiDisplayAfter3 = "";
     if (plan.keitaiCode === null) {
       await clearFieldValue(["Custom14Name"]);
+      keitaiDisplayAfter3 = readCurrentFieldDisplayValue(["Custom14Name"]);
     } else {
       const r3 = await autoSetFieldValue(["Custom14Name"], plan.keitaiCode, true);
+      keitaiDisplayAfter3 = readCurrentFieldDisplayValue(["Custom14Name"]);
       if (!r3.success) {
-        return { status: "エラー", detail: `形態別科目: ${r3.message}`, saveStatus: "未保存", formDetails, plan };
+        return {
+          status: "エラー",
+          detail: `形態別科目: ${r3.message}`,
+          saveStatus: "未保存",
+          formDetails,
+          plan,
+          fieldDisplayValues: { kanjo: kanjoDisplayAfter1, zei: zeiDisplayAfter2, keitai: keitaiDisplayAfter3 },
+        };
       }
     }
+
+    const fieldDisplayValues = { kanjo: kanjoDisplayAfter1, zei: zeiDisplayAfter2, keitai: keitaiDisplayAfter3 };
 
     const saveResult = await clickSaveExpenseButton(CONFIG.dryRun);
     const autoSelectionText = plan.log.autoSelections.join(" / ");
@@ -103,6 +164,7 @@ window.RyohiApp = window.RyohiApp || {};
         saveStatus: saveStatusText,
         formDetails,
         plan,
+        fieldDisplayValues,
       };
     }
 
@@ -112,6 +174,7 @@ window.RyohiApp = window.RyohiApp || {};
       saveStatus: saveStatusText,
       formDetails,
       plan,
+      fieldDisplayValues,
     };
   }
 
@@ -124,13 +187,46 @@ window.RyohiApp = window.RyohiApp || {};
       "対象者区分": effectiveKubun,
       "対象者区分判定理由": taishoReason,
       "経費タイプ": "",
+      "財源": "",
+      "国内/国外": "",
+      "目的": "",
       "勘定科目コード": "",
-      "形態別科目コード": "",
+      "勘定科目(画面表示値)": "",
       "税区分コード": "",
+      "税区分(画面表示値)": "",
+      "形態別科目コード": "",
+      "形態別科目(画面表示値)": "",
       "自動選択項目": "",
       "保存状態": "未保存",
       "ステータス": "エラー",
       "詳細": reasonText,
+    };
+  }
+
+  function buildResultLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, result) {
+    const fd = result.formDetails || {};
+    const fdv = result.fieldDisplayValues || {};
+    return {
+      "レポートNo": r + 1,
+      "明細No": i + 1,
+      "レポート名": reportHeader["レポート名"] || "",
+      "従業員名": listRowData["従業員名"] || "",
+      "対象者区分": effectiveKubun,
+      "対象者区分判定理由": taishoReason,
+      "経費タイプ": fd["経費タイプ"] || "",
+      "財源": fd["財源"] || "",
+      "国内/国外": fd["国内/国外"] || fd["国内／国外"] || "",
+      "目的": fd["目的"] || "",
+      "勘定科目コード": result.plan?.kanjoCode || "",
+      "勘定科目(画面表示値)": fdv.kanjo || "",
+      "税区分コード": result.plan?.zeiCode || "",
+      "税区分(画面表示値)": fdv.zei || "",
+      "形態別科目コード": result.plan?.keitaiCode || "",
+      "形態別科目(画面表示値)": fdv.keitai || "",
+      "自動選択項目": result.detail || "",
+      "保存状態": result.saveStatus || "",
+      "ステータス": result.status,
+      "詳細": result.status !== "成功" ? result.detail : "",
     };
   }
 
@@ -189,25 +285,15 @@ window.RyohiApp = window.RyohiApp || {};
           CONFIG.maxExpenseLines > 0 ? Math.min(leftRows.length, CONFIG.maxExpenseLines) : leftRows.length;
 
         if (leftRows.length === 0) {
-          logRecords.push({
-            "レポートNo": r + 1,
-            "明細No": 0,
-            "レポート名": reportHeader["レポート名"] || "",
-            "従業員名": listRowData["従業員名"] || "",
-            "対象者区分": effectiveKubun,
-            "対象者区分判定理由": taishoReason,
-            "経費タイプ": "",
-            "勘定科目コード": "",
-            "形態別科目コード": "",
-            "税区分コード": "",
-            "自動選択項目": "",
-            "保存状態": "対象外",
-            "ステータス": "スキップ",
-            "詳細": "明細が0件でした",
-          });
+          const record = buildErrorLogRecord(r, 0, reportHeader, listRowData, effectiveKubun, taishoReason, "明細が0件でした");
+          record["ステータス"] = "スキップ";
+          logRecords.push(record);
         }
 
         for (let i = 0; i < targetLineCount; i++) {
+          // ★追加: この明細の処理を始める直前の、抑制済みダイアログの件数を記録しておく
+          const dialogCountBeforeLine = getSuppressedNativeDialogCount();
+
           const latestRows = getLeftExpenseRows();
           const expenseRow = latestRows[i];
           if (!expenseRow) break;
@@ -225,23 +311,19 @@ window.RyohiApp = window.RyohiApp || {};
 
           await sleep(500);
 
-          // ★追加: 明細クリック直後に変更破棄の確認ダイアログが出ていれば、ここで先に処理する
           await dismissUnsavedChangesDialogIfPresent(!CONFIG.dryRun);
 
-          // フェーズ1: タブのクリック(連打しない)と「経費タイプ」の実際の値の取得を
-          // ここで完結させる(最大 CONFIG.timeoutMs = 既定10秒)
           const tabReady = await ensureExpenseDetailTabActive(CONFIG.timeoutMs);
 
           if (!tabReady) {
             const reasonText = `${CONFIG.timeoutMs / 1000}秒以内に「経費タイプ」の値を取得できなかったため、この明細をスキップしました`;
             logDiagnostics(`レポート${r + 1}-明細${i + 1}: ${reasonText}`);
 
-            logRecords.push(
-              buildErrorLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, reasonText)
-            );
+            const record = buildErrorLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, reasonText);
+            const dialogNote = buildSuppressedDialogNote(dialogCountBeforeLine);
+            if (dialogNote) record["詳細"] = `${record["詳細"]} ／ ${dialogNote}`;
+            logRecords.push(record);
 
-            // ★追加: config.jsonのstopOnExpenseTypeTimeoutがtrueの場合は、
-            // ここでバッチ全体を即座に停止する(明細ループ・レポートループの両方をbreak)
             if (CONFIG.stopOnExpenseTypeTimeout) {
               abortedReason = `レポート${r + 1}・明細${i + 1}で「経費タイプ」の取得に${CONFIG.timeoutMs / 1000}秒以上かかったため、全処理を停止しました`;
               break;
@@ -252,8 +334,6 @@ window.RyohiApp = window.RyohiApp || {};
             continue;
           }
 
-          // フェーズ2: タブは既に確認済みなので、ここではタブを再クリックせず
-          // フォームの描画安定・行選択状態の変化だけを短時間で確認する
           const formReady = await waitForCondition(() => {
             if (!hasVisibleExpenseForm()) return false;
             if (i > 0) {
@@ -273,28 +353,22 @@ window.RyohiApp = window.RyohiApp || {};
               saveStatus: "未保存",
               formDetails: {},
               plan: null,
+              fieldDisplayValues: {},
             };
           } else {
             await waitForFormStable(3500, 500);
             result = await processOneExpenseLine(rulesBundle, effectiveKubun);
           }
 
-          logRecords.push({
-            "レポートNo": r + 1,
-            "明細No": i + 1,
-            "レポート名": reportHeader["レポート名"] || "",
-            "従業員名": listRowData["従業員名"] || "",
-            "対象者区分": effectiveKubun,
-            "対象者区分判定理由": taishoReason,
-            "経費タイプ": result.formDetails?.["経費タイプ"] || "",
-            "勘定科目コード": result.plan?.kanjoCode || "",
-            "形態別科目コード": result.plan?.keitaiCode || "",
-            "税区分コード": result.plan?.zeiCode || "",
-            "自動選択項目": result.detail || "",
-            "保存状態": result.saveStatus || "",
-            "ステータス": result.status,
-            "詳細": result.status !== "成功" ? result.detail : "",
-          });
+          const record = buildResultLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, result);
+
+          // ★追加: この明細の処理中に抑制されたネイティブダイアログがあれば、詳細に注記する
+          const dialogNote = buildSuppressedDialogNote(dialogCountBeforeLine);
+          if (dialogNote) {
+            record["詳細"] = record["詳細"] ? `${record["詳細"]} ／ ${dialogNote}` : dialogNote;
+          }
+
+          logRecords.push(record);
 
           statusEl.textContent = `処理中: レポート ${r + 1}/${targetReportsCount}件目（${i + 1}/${targetLineCount}明細）`;
           if (i < targetLineCount - 1) await sleep(400);
@@ -303,22 +377,18 @@ window.RyohiApp = window.RyohiApp || {};
         if (abortedReason) break;
 
         if (targetLineCount < leftRows.length) {
-          logRecords.push({
-            "レポートNo": r + 1,
-            "明細No": `${targetLineCount + 1}〜${leftRows.length}`,
-            "レポート名": reportHeader["レポート名"] || "",
-            "従業員名": listRowData["従業員名"] || "",
-            "対象者区分": effectiveKubun,
-            "対象者区分判定理由": taishoReason,
-            "経費タイプ": "",
-            "勘定科目コード": "",
-            "形態別科目コード": "",
-            "税区分コード": "",
-            "自動選択項目": "",
-            "保存状態": "対象外",
-            "ステータス": "スキップ",
-            "詳細": `config.jsonのmaxExpenseLines(${CONFIG.maxExpenseLines})により未処理`,
-          });
+          const record = buildErrorLogRecord(
+            r,
+            targetLineCount,
+            reportHeader,
+            listRowData,
+            effectiveKubun,
+            taishoReason,
+            `config.jsonのmaxExpenseLines(${CONFIG.maxExpenseLines})により未処理`
+          );
+          record["明細No"] = `${targetLineCount + 1}〜${leftRows.length}`;
+          record["ステータス"] = "スキップ";
+          logRecords.push(record);
         }
 
         processedReports++;
@@ -349,18 +419,19 @@ window.RyohiApp = window.RyohiApp || {};
     const successCount = logRecords.filter((r) => r["ステータス"] === "成功").length;
     const errorCount = logRecords.filter((r) => r["ステータス"] === "エラー").length;
     const skipCount = logRecords.filter((r) => r["ステータス"] === "スキップ").length;
+    const totalSuppressedDialogs = getSuppressedNativeDialogCount(); // ★追加
 
     if (abortedReason) {
       statusEl.style.color = "#fca5a5";
       statusEl.textContent = `【中止】${abortedReason}`;
       alert(
-        `処理を中止しました。\n理由: ${abortedReason}\n\n成功:${successCount} / スキップ:${skipCount} / エラー:${errorCount}\nログ: ${logFilename}`
+        `処理を中止しました。\n理由: ${abortedReason}\n\n成功:${successCount} / スキップ:${skipCount} / エラー:${errorCount}\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログ: ${logFilename}`
       );
     } else {
       statusEl.style.color = "#86efac";
       statusEl.textContent = `完了！成功:${successCount} / スキップ:${skipCount} / エラー:${errorCount}`;
       alert(
-        `処理が完了しました。\n成功:${successCount} / スキップ:${skipCount} / エラー:${errorCount}\nログ: ${logFilename}\n\n${
+        `処理が完了しました。\n成功:${successCount} / スキップ:${skipCount} / エラー:${errorCount}\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログ: ${logFilename}\n\n${
           CONFIG.dryRun ? "※テストモードのため実際の保存は行っていません。" : "※保存を実行しました。"
         }`
       );

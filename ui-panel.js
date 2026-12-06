@@ -13,7 +13,7 @@
   const { runBatchAssistant } = window.RyohiApp.batchRunner;
   const rulesBundle = window.RyohiApp.rulesBundle;
 
-  const LIMIT_OPTIONS = [1, 2, 3, 5, 10, 25];
+  const LIMIT_OPTIONS = [1, 2, 3, 5, 10, 25, 50];
 
   const panel = document.createElement("div");
   panel.id = "concur-batch-panel";

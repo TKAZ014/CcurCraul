@@ -114,35 +114,37 @@ window.RyohiApp = window.RyohiApp || {};
     return tableEl.querySelector("button");
   }
 
-  // ★追加: 画面内に存在する「見えているタブの塊(ul.x-tab-strip)」をすべて取得する
-  function getVisibleTabStrips() {
-    return Array.from(document.querySelectorAll("ul.x-tab-strip")).filter((ul) => isElementVisible(ul));
-  }
-
-  // ★追加: 指定したタブの塊(ul)の中にある各タブ項目(li)の情報一覧を取得する
-  function getTabItemsInStrip(ul) {
-    const lis = Array.from(ul.querySelectorAll("li")).filter((li) => isElementVisible(li));
-    return lis.map((li) => {
-      const textSpan = li.querySelector("em > span > span, .x-tab-strip-text");
-      const text = textSpan ? textSpan.textContent.trim() : "";
-      return {
-        li,
-        textSpan,
-        tabAnchor: li.querySelector("a"),
-        tabEm: li.querySelector("em"),
-        text,
-        isActive: li.classList.contains("x-tab-strip-active"),
-      };
-    });
-  }
-
-  // ★追加: 画面上に表示されている確認ダイアログ系のボタン(ExtJSの汎用メッセージボックス等)を
-  // テキストで探す。ボタンのidは毎回変わる(ext-genXXX)ため、テキストでしか判定できない。
   function findVisibleModalButtonByText(keywords) {
     const buttons = Array.from(document.querySelectorAll("table.x-btn button.x-btn-text")).filter((btn) =>
       isElementVisible(btn)
     );
     return buttons.find((btn) => keywords.some((kw) => btn.textContent.trim() === kw)) || null;
+  }
+
+  // ★追加: メインワールド(alert-override.js)から送られてくる
+  // 「ネイティブalert/confirmを検出・抑制した」通知を受け取り、記録する。
+  // 二重登録を避けるため、拡張機能の再実行時もリスナーは1回だけ登録する。
+  if (!window.RyohiApp.__nativeDialogListenerAttached) {
+    window.RyohiApp.__nativeDialogListenerAttached = true;
+    window.RyohiApp.suppressedNativeDialogs = window.RyohiApp.suppressedNativeDialogs || [];
+
+    document.addEventListener("ryohiapp:native-alert-suppressed", (e) => {
+      window.RyohiApp.suppressedNativeDialogs.push({ type: "alert", ...e.detail });
+    });
+    document.addEventListener("ryohiapp:native-confirm-suppressed", (e) => {
+      window.RyohiApp.suppressedNativeDialogs.push({ type: "confirm", ...e.detail });
+    });
+  }
+
+  // ★追加: 指定したインデックス以降に新しく記録された、
+  // 抑制済みネイティブダイアログの一覧を取得する。
+  function getNewSuppressedNativeDialogs(sinceIndex) {
+    const list = window.RyohiApp.suppressedNativeDialogs || [];
+    return list.slice(sinceIndex);
+  }
+
+  function getSuppressedNativeDialogCount() {
+    return (window.RyohiApp.suppressedNativeDialogs || []).length;
   }
 
   window.RyohiApp.dom = {
@@ -157,8 +159,8 @@ window.RyohiApp = window.RyohiApp || {};
     findButtonById,
     isButtonDisabled,
     getInnerClickableButton,
-    getVisibleTabStrips,
-    getTabItemsInStrip,
     findVisibleModalButtonByText,
+    getNewSuppressedNativeDialogs,
+    getSuppressedNativeDialogCount,
   };
 })();
