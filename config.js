@@ -61,10 +61,38 @@ window.RyohiApp = window.RyohiApp || {};
     "ExpName": "経費タイプ",
   };
 
+  // ★変更: 実行時にも設定内容と意味が分かるよう、見やすく整形してログ出力する
   console.log(
-    `【Concur旅費入力補助バッチ】config反映完了: maxReports=${CONFIG.maxReports}, maxExpenseLines=${
-      CONFIG.maxExpenseLines > 0 ? CONFIG.maxExpenseLines : "無制限"
-    }, dryRun=${CONFIG.dryRun}`
+    "%c【Concur旅費入力補助バッチ】config.json 反映完了",
+    "color:#2563eb; font-weight:bold;"
+  );
+  console.log(
+    `  - maxReports(処理レポート上限件数): ${CONFIG.maxReports}`
+  );
+  console.log(
+    `  - maxExpenseLines(1レポートあたりの処理明細上限): ${
+      CONFIG.maxExpenseLines > 0 ? CONFIG.maxExpenseLines + "件" : "無制限"
+    }`
+  );
+  console.log(
+    `  - dryRun(テストモード): ${CONFIG.dryRun} ${
+      CONFIG.dryRun
+        ? "→ 保存ボタンは押さず、確認ダイアログは「いいえ」を選びます"
+        : "→ 保存ボタンを実際に押し、確認ダイアログは「はい」を選びます"
+    }`
+  );
+  console.log(
+    `  - stopOnExpenseTypeTimeout(経費タイプ取得タイムアウト時の挙動): ${CONFIG.stopOnExpenseTypeTimeout} ${
+      CONFIG.stopOnExpenseTypeTimeout
+        ? "→ 全処理を即停止します"
+        : "→ その明細だけスキップして続行します"
+    }`
+  );
+  console.log(
+    `  - fallbackTaishoKubun(対象者区分の既定値): ${CONFIG.fallbackTaishoKubun}`
+  );
+  console.log(
+    `  - noTaxCode(不課税時の税区分コード): ${CONFIG.noTaxCode}`
   );
 
   window.RyohiApp.config = { CONFIG, REQUIRED_REPORT_HEADER_FIELDS, FALLBACK_FIELD_LABELS };

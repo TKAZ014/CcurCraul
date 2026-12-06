@@ -6,6 +6,16 @@ chrome.action.onClicked.addListener(async (tab) => {
   if (!tab.id) return;
 
   try {
+    // ★追加: 何よりも先に、ページ側(メインワールド)のalert/confirmを無効化する。
+    // Concur自身が呼び出すネイティブダイアログは、表示された瞬間に
+    // ページの全JS実行(このあと注入する拡張機能のコードも含む)を停止させてしまうため、
+    // 他の処理より前に必ず実行しておく必要がある。
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      world: "MAIN",
+      files: ["alert-override.js"],
+    });
+
     const configResp = await fetch(chrome.runtime.getURL("config.json"));
     const configData = await configResp.json();
 
