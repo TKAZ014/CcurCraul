@@ -33,8 +33,6 @@ window.RyohiApp = window.RyohiApp || {};
       .filter((v) => v.length > 0);
   }
 
-  // ★追加: targetExpenseTypePrefixesの値を検証し、大文字化した文字列配列に正規化する。
-  // 配列でない、または要素が無効な場合は空配列(=フィルタなし)として扱う。
   function sanitizeTargetExpenseTypePrefixes(raw) {
     if (!Array.isArray(raw)) return [];
     return raw
@@ -61,8 +59,25 @@ window.RyohiApp = window.RyohiApp || {};
     noTaxCode: injected.noTaxCode || "91",
     kanjoPriorityBySource: sanitizeKanjoPriorityBySource(injected.kanjoPriorityBySource),
     excludedSourceCodes: sanitizeExcludedSourceCodes(injected.excludedSourceCodes),
-    // ★追加: 処理対象とする経費タイプの先頭文字の一覧(空配列ならフィルタなし)
     targetExpenseTypePrefixes: sanitizeTargetExpenseTypePrefixes(injected.targetExpenseTypePrefixes),
+    maxLogRecordsPerFile:
+      typeof injected.maxLogRecordsPerFile === "number" && injected.maxLogRecordsPerFile > 0
+        ? Math.floor(injected.maxLogRecordsPerFile)
+        : 0,
+    progressLogIntervalReports:
+      typeof injected.progressLogIntervalReports === "number" && injected.progressLogIntervalReports > 0
+        ? Math.floor(injected.progressLogIntervalReports)
+        : 0,
+    // ★追加: レポート何件ごとに小休止を挟むか。0以下なら小休止なし。
+    restIntervalReports:
+      typeof injected.restIntervalReports === "number" && injected.restIntervalReports > 0
+        ? Math.floor(injected.restIntervalReports)
+        : 0,
+    // ★追加: 小休止の時間(ミリ秒)。restIntervalReportsが0以下の場合は使用されない。
+    restDurationMs:
+      typeof injected.restDurationMs === "number" && injected.restDurationMs > 0
+        ? Math.floor(injected.restDurationMs)
+        : 0,
   };
 
   const REQUIRED_REPORT_HEADER_FIELDS = [
@@ -144,6 +159,23 @@ window.RyohiApp = window.RyohiApp || {};
       CONFIG.targetExpenseTypePrefixes.length > 0
         ? CONFIG.targetExpenseTypePrefixes.join(", ")
         : "(未設定=先頭文字によるフィルタなし)"
+    }`
+  );
+  console.log(
+    `  - maxLogRecordsPerFile(ログ分割単位): ${
+      CONFIG.maxLogRecordsPerFile > 0 ? CONFIG.maxLogRecordsPerFile + "件ごとに分割" : "分割なし(最後に1ファイル)"
+    }`
+  );
+  console.log(
+    `  - progressLogIntervalReports(進捗ログ間隔): ${
+      CONFIG.progressLogIntervalReports > 0 ? CONFIG.progressLogIntervalReports + "件ごと" : "出力なし"
+    }`
+  );
+  console.log(
+    `  - restIntervalReports/restDurationMs(小休止): ${
+      CONFIG.restIntervalReports > 0
+        ? `${CONFIG.restIntervalReports}件ごとに${CONFIG.restDurationMs}ms休止`
+        : "小休止なし"
     }`
   );
 

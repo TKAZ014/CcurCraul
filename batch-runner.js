@@ -3,6 +3,7 @@
 // 検索結果一覧の全レポート・全明細を巡回し、ルールエンジンで判定した
 // 値を入力エンジンで自動入力。結果をCSVログに出力する。
 // 検索結果が複数ページにわたる場合、ページ送りを行いながら継続する。
+// 大量件数処理時はメモリ節約のため、一定件数ごとにログを分割保存する。
 // ===================================================================
 window.RyohiApp = window.RyohiApp || {};
 
@@ -39,11 +40,17 @@ window.RyohiApp = window.RyohiApp || {};
     return values.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",") + "\r\n";
   }
 
-  function generateLogFilename() {
+  // ★変更: ファイル名生成にpartNo(分割番号)を含められるようにする。
+  // partNoがnullの場合(分割なし)は従来通りの名前になる。
+  function generateLogFilename(baseTimestamp, partNo) {
+    const suffix = partNo ? `_part${partNo}` : "";
+    return `入力補助ログ_${baseTimestamp}${suffix}.csv`;
+  }
+
+  function buildTimestamp() {
     const now = new Date();
     const pad = (n) => String(n).padStart(2, "0");
-    const ts = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    return `入力補助ログ_${ts}.csv`;
+    return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   }
 
   function readCurrentFieldDisplayValue(fieldSuffixes) {
@@ -85,6 +92,22 @@ window.RyohiApp = window.RyohiApp || {};
     "ステータス",
     "詳細",
   ];
+
+  // ★追加: logRecords配列をCSVファイルとして書き出すヘルパー。
+  async function writeLogRecordsToFile(dirHandle, filename, records) {
+    if (!dirHandle || records.length === 0) return;
+    const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+    const writable = await fileHandle.createWritable();
+    try {
+      await writable.write("\uFEFF");
+      await writable.write(formatCsvRow(LOG_COLUMNS));
+      for (const rec of records) {
+        await writable.write(formatCsvRow(LOG_COLUMNS.map((c) => rec[c] ?? "")));
+      }
+    } finally {
+      await writable.close();
+    }
+  }
 
   async function processOneExpenseLine(rulesBundle, taishoKubun) {
     const formDetails = extractFormDetails(true);
@@ -231,8 +254,6 @@ window.RyohiApp = window.RyohiApp || {};
     };
   }
 
-  // ★追加: 1レポート分の処理(明細ループを含む)を切り出した関数。
-  // globalReportIndex: 全体を通した連番(ログの「レポートNo」に使用)
   async function processOneReport(globalReportIndex, targetRow, colMap, rulesBundle, logRecords, statusEl, totalLabel) {
     const r = globalReportIndex;
 
@@ -375,6 +396,29 @@ window.RyohiApp = window.RyohiApp || {};
     return { aborted: null };
   }
 
+  // ★追加: 経過時間・処理速度・残り予測時間をコンソールに出力する
+  function logProgressIfNeeded(processedReports, totalLabel, startTime) {
+    if (CONFIG.progressLogIntervalReports <= 0) return;
+    if (processedReports === 0 || processedReports % CONFIG.progressLogIntervalReports !== 0) return;
+
+    const elapsedMs = Date.now() - startTime;
+    const elapsedMin = (elapsedMs / 60000).toFixed(1);
+    const avgMsPerReport = elapsedMs / processedReports;
+    const avgSecPerReport = (avgMsPerReport / 1000).toFixed(1);
+
+    let remainingEstimateText = "";
+    if (typeof totalLabel === "number" && totalLabel > processedReports) {
+      const remainingMs = avgMsPerReport * (totalLabel - processedReports);
+      const remainingMin = (remainingMs / 60000).toFixed(1);
+      remainingEstimateText = ` / 残り推定: 約${remainingMin}分`;
+    }
+
+    console.log(
+      `%c【Concur旅費入力補助バッチ 進捗】${processedReports}件処理済 / 経過: ${elapsedMin}分 / 平均: ${avgSecPerReport}秒・件${remainingEstimateText}`,
+      "color:#16a34a; font-weight:bold;"
+    );
+  }
+
   async function runBatchAssistant(rulesBundle, dirHandle, statusEl, selectedLimit) {
     const maxReportsLimit = selectedLimit > 0 ? selectedLimit : CONFIG.maxReports;
     const initialRows = getVisibleReportRows();
@@ -384,102 +428,135 @@ window.RyohiApp = window.RyohiApp || {};
     }
 
     const colMap = getReportGridColumnMap();
-    const logFilename = generateLogFilename();
-    const logRecords = [];
+    const baseTimestamp = buildTimestamp();
+    let logRecords = [];
+    let logPartNo = CONFIG.maxLogRecordsPerFile > 0 ? 1 : null;
+    const savedFilenames = [];
     let processedReports = 0;
     let abortedReason = null;
     const totalLabel = maxReportsLimit > 0 ? maxReportsLimit : "全件";
+    const startTime = Date.now();
+
+    // ★追加: logRecordsが分割単位に達していたら書き出してクリアするヘルパー
+    async function flushLogRecordsIfNeeded(force) {
+      if (!dirHandle) return;
+      const shouldFlushBySize = CONFIG.maxLogRecordsPerFile > 0 && logRecords.length >= CONFIG.maxLogRecordsPerFile;
+      if (!shouldFlushBySize && !force) return;
+      if (logRecords.length === 0) return;
+
+      const filename = generateLogFilename(baseTimestamp, logPartNo);
+      await writeLogRecordsToFile(dirHandle, filename, logRecords);
+      savedFilenames.push(filename);
+
+      console.log(
+        `%c【Concur旅費入力補助バッチ】ログを書き出しました: ${filename}（${logRecords.length}件）`,
+        "color:#2563eb;"
+      );
+
+      logRecords = [];
+      if (logPartNo !== null) logPartNo++;
+    }
 
     try {
-      // ★変更: ページ送りを含む外側ループを追加。
-      // 1ページ分を処理したら、maxReportsに達していなければ「次へ」をクリックして継続する。
-      pageLoop: while (true) {
-        const currentRows = getVisibleReportRows();
-        if (currentRows.length === 0) {
-          abortedReason = "検索結果の行が見つかりませんでした(ページ切替後)";
-          break;
-        }
+      try {
+        pageLoop: while (true) {
+          const currentRows = getVisibleReportRows();
+          if (currentRows.length === 0) {
+            abortedReason = "検索結果の行が見つかりませんでした(ページ切替後)";
+            break pageLoop;
+          }
 
-        for (let localIndex = 0; localIndex < currentRows.length; localIndex++) {
+          for (let localIndex = 0; localIndex < currentRows.length; localIndex++) {
+            if (maxReportsLimit > 0 && processedReports >= maxReportsLimit) {
+              break pageLoop;
+            }
+
+            const latestPageRows = getVisibleReportRows();
+            const targetRow = latestPageRows[localIndex];
+            if (!targetRow) {
+              abortedReason = `レポート${processedReports + 1}件目の行が見つかりません`;
+              break pageLoop;
+            }
+
+            const result = await processOneReport(
+              processedReports,
+              targetRow,
+              colMap,
+              rulesBundle,
+              logRecords,
+              statusEl,
+              totalLabel
+            );
+
+            if (result.aborted) {
+              abortedReason = result.aborted;
+              break pageLoop;
+            }
+
+            processedReports++;
+
+            await flushLogRecordsIfNeeded(false);
+
+            logProgressIfNeeded(processedReports, typeof totalLabel === "number" ? totalLabel : null, startTime);
+
+            // ★追加: config.jsonのrestIntervalReports/restDurationMsに従って小休止を挟む
+            if (
+              CONFIG.restIntervalReports > 0 &&
+              CONFIG.restDurationMs > 0 &&
+              processedReports % CONFIG.restIntervalReports === 0 &&
+              !(maxReportsLimit > 0 && processedReports >= maxReportsLimit)
+            ) {
+              console.log(
+                `%c【Concur旅費入力補助バッチ】${processedReports}件処理したため ${CONFIG.restDurationMs}ms 小休止します`,
+                "color:#a855f7;"
+              );
+              statusEl.textContent = `小休止中...（累計 ${processedReports}件処理済）`;
+              await sleep(CONFIG.restDurationMs);
+            }
+          }
+
           if (maxReportsLimit > 0 && processedReports >= maxReportsLimit) {
             break pageLoop;
           }
 
-          // 明細を開く前に、現ページの最新の行一覧を取り直す
-          // (前のレポート処理で一覧へ戻った際にDOMが再生成されている可能性があるため)
-          const latestPageRows = getVisibleReportRows();
-          const targetRow = latestPageRows[localIndex];
-          if (!targetRow) {
-            abortedReason = `レポート${processedReports + 1}件目の行が見つかりません`;
+          if (isNextPageDisabled()) {
             break pageLoop;
           }
 
-          const result = await processOneReport(
-            processedReports,
-            targetRow,
-            colMap,
-            rulesBundle,
-            logRecords,
-            statusEl,
-            totalLabel
-          );
-
-          if (result.aborted) {
-            abortedReason = result.aborted;
+          statusEl.textContent = `次ページへ移動中...（累計 ${processedReports}件処理済）`;
+          const moved = await goToNextReportPage(CONFIG.timeoutMs);
+          if (!moved) {
+            abortedReason = `次ページへの切り替えに失敗しました（累計 ${processedReports}件処理済）`;
             break pageLoop;
           }
-
-          processedReports++;
         }
-
-        if (maxReportsLimit > 0 && processedReports >= maxReportsLimit) {
-          break pageLoop;
-        }
-
-        // 現ページの全行を処理し終えたら、次ページがあるか確認してページ送りする
-        if (isNextPageDisabled()) {
-          break pageLoop; // 最後のページまで処理完了
-        }
-
-        statusEl.textContent = `次ページへ移動中...（累計 ${processedReports}件処理済）`;
-        const moved = await goToNextReportPage(CONFIG.timeoutMs);
-        if (!moved) {
-          abortedReason = `次ページへの切り替えに失敗しました（累計 ${processedReports}件処理済）`;
-          break pageLoop;
-        }
+      } catch (err) {
+        console.error(
+          `【Concur旅費入力補助バッチ】処理中に想定外のエラーが発生しました（累計 ${processedReports}件処理済）:`,
+          err
+        );
+        logDiagnostics(`処理中に想定外のエラーが発生しました（累計 ${processedReports}件処理済）`);
+        abortedReason = `想定外のエラー: ${err && err.message ? err.message : String(err)}`;
       }
     } finally {
-      if (logRecords.length > 0 && dirHandle) {
-        const fileHandle = await dirHandle.getFileHandle(logFilename, { create: true });
-        const writable = await fileHandle.createWritable();
-        try {
-          await writable.write("\uFEFF");
-          await writable.write(formatCsvRow(LOG_COLUMNS));
-          for (const rec of logRecords) {
-            await writable.write(formatCsvRow(LOG_COLUMNS.map((c) => rec[c] ?? "")));
-          }
-        } finally {
-          await writable.close();
-        }
-      }
+      await flushLogRecordsIfNeeded(true);
     }
 
-    const successCount = logRecords.filter((r) => r["ステータス"] === "成功").length;
-    const errorCount = logRecords.filter((r) => r["ステータス"] === "エラー").length;
-    const skipCount = logRecords.filter((r) => r["ステータス"] === "スキップ").length;
     const totalSuppressedDialogs = getSuppressedNativeDialogCount();
+    const filenamesSummary = savedFilenames.length > 0 ? savedFilenames.join(", ") : "(保存なし)";
+    const elapsedMin = ((Date.now() - startTime) / 60000).toFixed(1);
 
     if (abortedReason) {
       statusEl.style.color = "#fca5a5";
       statusEl.textContent = `【中止】${abortedReason}`;
       alert(
-        `処理を中止しました。\n理由: ${abortedReason}\n\n成功:${successCount} / スキップ:${skipCount} / エラー:${errorCount}\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログ: ${logFilename}`
+        `処理を中止しました。\n理由: ${abortedReason}\n\n累計処理: ${processedReports}件 / 経過: ${elapsedMin}分\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログファイル: ${filenamesSummary}`
       );
     } else {
       statusEl.style.color = "#86efac";
-      statusEl.textContent = `完了！成功:${successCount} / スキップ:${skipCount} / エラー:${errorCount}`;
+      statusEl.textContent = `完了！累計 ${processedReports}件処理`;
       alert(
-        `処理が完了しました。\n成功:${successCount} / スキップ:${skipCount} / エラー:${errorCount}\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログ: ${logFilename}\n\n${
+        `処理が完了しました。\n累計処理: ${processedReports}件 / 経過: ${elapsedMin}分\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログファイル: ${filenamesSummary}\n\n${
           CONFIG.dryRun ? "※テストモードのため実際の保存は行っていません。" : "※保存を実行しました。"
         }`
       );
