@@ -121,9 +121,6 @@ window.RyohiApp = window.RyohiApp || {};
     return buttons.find((btn) => keywords.some((kw) => btn.textContent.trim() === kw)) || null;
   }
 
-  // ★追加: メインワールド(alert-override.js)から送られてくる
-  // 「ネイティブalert/confirmを検出・抑制した」通知を受け取り、記録する。
-  // 二重登録を避けるため、拡張機能の再実行時もリスナーは1回だけ登録する。
   if (!window.RyohiApp.__nativeDialogListenerAttached) {
     window.RyohiApp.__nativeDialogListenerAttached = true;
     window.RyohiApp.suppressedNativeDialogs = window.RyohiApp.suppressedNativeDialogs || [];
@@ -136,8 +133,6 @@ window.RyohiApp = window.RyohiApp || {};
     });
   }
 
-  // ★追加: 指定したインデックス以降に新しく記録された、
-  // 抑制済みネイティブダイアログの一覧を取得する。
   function getNewSuppressedNativeDialogs(sinceIndex) {
     const list = window.RyohiApp.suppressedNativeDialogs || [];
     return list.slice(sinceIndex);
@@ -145,6 +140,25 @@ window.RyohiApp = window.RyohiApp || {};
 
   function getSuppressedNativeDialogCount() {
     return (window.RyohiApp.suppressedNativeDialogs || []).length;
+  }
+
+  // class名でページングボタンのコンテナ(x-btnのtable)を取得する。
+  // idは毎回変わるが、固定クラスを持つため、クラス名セレクタで直接取得する。
+  function findPagingButtonByClass(buttonClass) {
+    const btn = document.querySelector(`button.${buttonClass}`);
+    if (!btn) return null;
+    const container = btn.closest("table.x-btn");
+    return { button: btn, container: container || btn };
+  }
+
+  // ページング情報テキスト(例:「5000 件中 1 - 10 を表示」)を取得する。
+  function getPagingInfoText() {
+    const el = document.getElementById("ext-comp-1255");
+    if (el && isElementVisible(el)) return el.textContent.trim();
+
+    const candidates = Array.from(document.querySelectorAll(".xtb-text")).filter((e) => isElementVisible(e));
+    const matched = candidates.find((e) => /件中/.test(e.textContent));
+    return matched ? matched.textContent.trim() : "";
   }
 
   window.RyohiApp.dom = {
@@ -162,5 +176,7 @@ window.RyohiApp = window.RyohiApp || {};
     findVisibleModalButtonByText,
     getNewSuppressedNativeDialogs,
     getSuppressedNativeDialogCount,
+    findPagingButtonByClass,
+    getPagingInfoText,
   };
 })();

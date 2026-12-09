@@ -13,9 +13,9 @@
   },
 
   "maxReports": 50,
-  "maxExpenseLines": 20,
+  "maxExpenseLines": 1,
   "dryRun": true,
-  "stopOnExpenseTypeTimeout": true,
+  "stopOnExpenseTypeTimeout": false,
   "fallbackTaishoKubun": "教職員等",
   "noTaxCode": "91",
   "kanjoPriorityBySource": {

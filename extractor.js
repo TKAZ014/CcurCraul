@@ -15,6 +15,8 @@ window.RyohiApp = window.RyohiApp || {};
     getTabInfoByKeywords,
     clickTabStrong,
     findVisibleModalButtonByText,
+    findPagingButtonByClass,
+    getPagingInfoText,
   } = window.RyohiApp.dom;
 
   function getVisibleReportRows() {
@@ -460,7 +462,6 @@ window.RyohiApp = window.RyohiApp || {};
     return false;
   }
 
-  // 「経費精算」タブの<li>要素を、固定IDで直接取得する。
   function findExpenseTabListItem() {
     const li = document.getElementById("ExpenseTabPanel__expenseForm-Tab-Cards");
     return li && isElementVisible(li) ? li : null;
@@ -485,17 +486,12 @@ window.RyohiApp = window.RyohiApp || {};
     return (data["経費タイプ"] || "").trim();
   }
 
-  // ★追加: 「変更を保存しますか？」のような確認ダイアログが表示されているかを判定する。
-  // ボタンのidは毎回変わるため、「はい」「いいえ」の両方が同時に見えていることを目印にする。
   function isUnsavedChangesDialogPresent() {
     const yesBtn = findVisibleModalButtonByText(["はい"]);
     const noBtn = findVisibleModalButtonByText(["いいえ"]);
     return Boolean(yesBtn && noBtn);
   }
 
-  // ★追加: 確認ダイアログが出ていた場合、指定に従って「はい」/「いいえ」をクリックして閉じる。
-  // preferSave=true なら「はい」(保存する)、false なら「いいえ」(保存せず破棄する)。
-  // ダイアログが出ていなければ何もせず false を返す。
   async function dismissUnsavedChangesDialogIfPresent(preferSave) {
     if (!isUnsavedChangesDialogPresent()) return false;
 
@@ -510,18 +506,12 @@ window.RyohiApp = window.RyohiApp || {};
     return true;
   }
 
-  // 「経費精算」タブ(固定ID)を確実にアクティブ化し、
-  // かつ「経費タイプ」に実際の値が入るまで待つ。
-  // ポーリングの各周期の先頭で、変更破棄の確認ダイアログが出ていないかも確認する。
   async function ensureExpenseDetailTabActive(timeoutMs = CONFIG.timeoutMs) {
     const startTime = Date.now();
     const CLICK_COOLDOWN_MS = 1500;
     let lastClickTime = 0;
 
     while (Date.now() - startTime < timeoutMs) {
-      // ★追加: ポーリングの毎周期、確認ダイアログの有無を先にチェックする。
-      // dryRun(保存しないテストモード)の場合は「いいえ」、
-      // 本番モードの場合は「はい」を選び、処理を継続させる。
       await dismissUnsavedChangesDialogIfPresent(!CONFIG.dryRun);
 
       if (getExpenseTypeValue()) {
@@ -679,6 +669,38 @@ window.RyohiApp = window.RyohiApp || {};
     console.error(`  - 左明細行数: ${leftRowCount} / 項目数（詳細エリア内 / 画面全体 / Expense_datarow）: ${rightCount} / ${allCount} / ${datarowCount}`);
   }
 
+  // 「次へ」ページングボタンが無効化されているか(=最後のページか)を判定する。
+  function isNextPageDisabled() {
+    const pageNext = findPagingButtonByClass("x-tbar-page-next");
+    if (!pageNext) return true;
+    return pageNext.container.classList.contains("x-item-disabled");
+  }
+
+  // 「次へ」ページングボタンをクリックし、ページング情報テキスト
+  // (例:「5000 件中 1 - 10 を表示」)が変化するまで待つ。
+  async function goToNextReportPage(timeoutMs = CONFIG.timeoutMs) {
+    const pageNext = findPagingButtonByClass("x-tbar-page-next");
+    if (!pageNext || pageNext.container.classList.contains("x-item-disabled")) {
+      return false;
+    }
+
+    const beforeText = getPagingInfoText();
+
+    simulateExtClick(pageNext.button, "click");
+    if (typeof pageNext.button.click === "function") pageNext.button.click();
+
+    const changed = await waitForCondition(() => {
+      const current = getPagingInfoText();
+      return current !== "" && current !== beforeText;
+    }, timeoutMs, 200);
+
+    if (changed) {
+      await sleep(500);
+    }
+
+    return changed;
+  }
+
   window.RyohiApp.extractor = {
     getVisibleReportRows,
     getReportGridColumnMap,
@@ -699,5 +721,7 @@ window.RyohiApp = window.RyohiApp || {};
     extractReportHeader,
     returnToSearchResults,
     logDiagnostics,
+    isNextPageDisabled,
+    goToNextReportPage,
   };
 })();

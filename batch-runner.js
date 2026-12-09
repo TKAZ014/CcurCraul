@@ -2,6 +2,7 @@
 // batch-runner.js
 // 検索結果一覧の全レポート・全明細を巡回し、ルールエンジンで判定した
 // 値を入力エンジンで自動入力。結果をCSVログに出力する。
+// 検索結果が複数ページにわたる場合、ページ送りを行いながら継続する。
 // ===================================================================
 window.RyohiApp = window.RyohiApp || {};
 
@@ -28,6 +29,8 @@ window.RyohiApp = window.RyohiApp || {};
     extractReportHeader,
     returnToSearchResults,
     logDiagnostics,
+    isNextPageDisabled,
+    goToNextReportPage,
   } = window.RyohiApp.extractor;
   const { decideAssistantPlan } = window.RyohiApp.ruleEngine;
   const { findTargetElement, autoSetFieldValue, clearFieldValue, clickSaveExpenseButton } = window.RyohiApp.inputEngine;
@@ -53,8 +56,6 @@ window.RyohiApp = window.RyohiApp || {};
     return (el.value || "").trim();
   }
 
-  // ★追加: 直前に記録したsuppressedNativeDialogsの件数から増えた分だけを取り出し、
-  // ログの「詳細」列に付記するための注記文字列を作る。
   function buildSuppressedDialogNote(sinceCount) {
     const newDialogs = getNewSuppressedNativeDialogs(sinceCount);
     if (newDialogs.length === 0) return "";
@@ -230,6 +231,150 @@ window.RyohiApp = window.RyohiApp || {};
     };
   }
 
+  // ★追加: 1レポート分の処理(明細ループを含む)を切り出した関数。
+  // globalReportIndex: 全体を通した連番(ログの「レポートNo」に使用)
+  async function processOneReport(globalReportIndex, targetRow, colMap, rulesBundle, logRecords, statusEl, totalLabel) {
+    const r = globalReportIndex;
+
+    const listRowData = extractListRowData(targetRow, colMap);
+    const taishoRaw = listRowData["カスタム 07-職員番号・旅行者・相手先"] || "";
+    const taishoInfo = window.ConcurLogic.classifyTaishoKubun(taishoRaw);
+    const effectiveKubun = taishoInfo.kubun || CONFIG.fallbackTaishoKubun;
+    const taishoReason = taishoInfo.kubun
+      ? taishoInfo.reason
+      : `${taishoInfo.reason} → 既定値「${effectiveKubun}」を使用`;
+
+    statusEl.textContent = `処理中: レポート ${r + 1}/${totalLabel}件目`;
+
+    const cellsInRow = Array.from(targetRow.querySelectorAll(".x-grid3-cell-inner"));
+    const titleCell = cellsInRow.find((c) => c.innerText.trim().length > 3) || targetRow;
+    targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+    simulateExtClick(titleCell, CONFIG.reportOpenAction);
+
+    const opened = await waitForCondition(() => isReportDetailScreen(), CONFIG.timeoutMs, 200);
+    if (!opened) {
+      return { aborted: `レポート${r + 1}件目の詳細画面が開きませんでした` };
+    }
+
+    await waitForCondition(() => getLeftExpenseRows().length > 0, 4000, 200);
+    const leftRows = getLeftExpenseRows();
+    const reportHeader = extractReportHeader();
+
+    const targetLineCount =
+      CONFIG.maxExpenseLines > 0 ? Math.min(leftRows.length, CONFIG.maxExpenseLines) : leftRows.length;
+
+    if (leftRows.length === 0) {
+      const record = buildErrorLogRecord(r, 0, reportHeader, listRowData, effectiveKubun, taishoReason, "明細が0件でした");
+      record["ステータス"] = "スキップ";
+      logRecords.push(record);
+    }
+
+    for (let i = 0; i < targetLineCount; i++) {
+      const dialogCountBeforeLine = getSuppressedNativeDialogCount();
+
+      const latestRows = getLeftExpenseRows();
+      const expenseRow = latestRows[i];
+      if (!expenseRow) break;
+
+      const prevSnapshot = JSON.stringify(extractFormDetails(true));
+      const expenseCells = Array.from(expenseRow.querySelectorAll(".x-grid3-cell-inner"));
+      const clickCell =
+        expenseCells.find((c) => !c.querySelector(".x-grid3-row-checker") && c.innerText.trim() !== "") ||
+        expenseCells[0] ||
+        expenseRow;
+
+      expenseRow.scrollIntoView({ behavior: "smooth", block: "center" });
+      simulateExtClick(clickCell, "click");
+      if (typeof clickCell.click === "function") clickCell.click();
+
+      await sleep(500);
+
+      await dismissUnsavedChangesDialogIfPresent(!CONFIG.dryRun);
+
+      const tabReady = await ensureExpenseDetailTabActive(CONFIG.timeoutMs);
+
+      if (!tabReady) {
+        const reasonText = `${CONFIG.timeoutMs / 1000}秒以内に「経費タイプ」の値を取得できなかったため、この明細をスキップしました`;
+        logDiagnostics(`レポート${r + 1}-明細${i + 1}: ${reasonText}`);
+
+        const record = buildErrorLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, reasonText);
+        const dialogNote = buildSuppressedDialogNote(dialogCountBeforeLine);
+        if (dialogNote) record["詳細"] = `${record["詳細"]} ／ ${dialogNote}`;
+        logRecords.push(record);
+
+        if (CONFIG.stopOnExpenseTypeTimeout) {
+          return {
+            aborted: `レポート${r + 1}・明細${i + 1}で「経費タイプ」の取得に${CONFIG.timeoutMs / 1000}秒以上かかったため、全処理を停止しました`,
+          };
+        }
+
+        statusEl.textContent = `処理中: レポート ${r + 1}/${totalLabel}件目（${i + 1}/${targetLineCount}明細・タイムアウト）`;
+        if (i < targetLineCount - 1) await sleep(400);
+        continue;
+      }
+
+      const formReady = await waitForCondition(() => {
+        if (!hasVisibleExpenseForm()) return false;
+        if (i > 0) {
+          const currentSnapshot = JSON.stringify(extractFormDetails(true));
+          const isRowSelected = expenseRow.classList.contains("x-grid3-row-selected");
+          return currentSnapshot !== prevSnapshot || isRowSelected;
+        }
+        return true;
+      }, 3000, 200);
+
+      let result;
+      if (!formReady) {
+        logDiagnostics(`レポート${r + 1}-明細${i + 1}: 明細フォームが表示されませんでした`);
+        result = {
+          status: "エラー",
+          detail: "明細フォーム表示タイムアウト",
+          saveStatus: "未保存",
+          formDetails: {},
+          plan: null,
+          fieldDisplayValues: {},
+        };
+      } else {
+        await waitForFormStable(3500, 500);
+        result = await processOneExpenseLine(rulesBundle, effectiveKubun);
+      }
+
+      const record = buildResultLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, result);
+
+      const dialogNote = buildSuppressedDialogNote(dialogCountBeforeLine);
+      if (dialogNote) {
+        record["詳細"] = record["詳細"] ? `${record["詳細"]} ／ ${dialogNote}` : dialogNote;
+      }
+
+      logRecords.push(record);
+
+      statusEl.textContent = `処理中: レポート ${r + 1}/${totalLabel}件目（${i + 1}/${targetLineCount}明細）`;
+      if (i < targetLineCount - 1) await sleep(400);
+    }
+
+    if (targetLineCount < leftRows.length) {
+      const record = buildErrorLogRecord(
+        r,
+        targetLineCount,
+        reportHeader,
+        listRowData,
+        effectiveKubun,
+        taishoReason,
+        `config.jsonのmaxExpenseLines(${CONFIG.maxExpenseLines})により未処理`
+      );
+      record["明細No"] = `${targetLineCount + 1}〜${leftRows.length}`;
+      record["ステータス"] = "スキップ";
+      logRecords.push(record);
+    }
+
+    const returned = await returnToSearchResults();
+    if (!returned) {
+      return { aborted: "検索結果一覧へ戻れませんでした" };
+    }
+
+    return { aborted: null };
+  }
+
   async function runBatchAssistant(rulesBundle, dirHandle, statusEl, selectedLimit) {
     const maxReportsLimit = selectedLimit > 0 ? selectedLimit : CONFIG.maxReports;
     const initialRows = getVisibleReportRows();
@@ -239,165 +384,68 @@ window.RyohiApp = window.RyohiApp || {};
     }
 
     const colMap = getReportGridColumnMap();
-    const targetReportsCount = Math.min(initialRows.length, maxReportsLimit > 0 ? maxReportsLimit : initialRows.length);
     const logFilename = generateLogFilename();
     const logRecords = [];
     let processedReports = 0;
     let abortedReason = null;
+    const totalLabel = maxReportsLimit > 0 ? maxReportsLimit : "全件";
 
     try {
-      for (let r = 0; r < targetReportsCount; r++) {
-        if (abortedReason) break;
-
+      // ★変更: ページ送りを含む外側ループを追加。
+      // 1ページ分を処理したら、maxReportsに達していなければ「次へ」をクリックして継続する。
+      pageLoop: while (true) {
         const currentRows = getVisibleReportRows();
-        const targetRow = currentRows[r];
-        if (!targetRow) {
-          abortedReason = `レポート${r + 1}件目の行が見つかりません`;
+        if (currentRows.length === 0) {
+          abortedReason = "検索結果の行が見つかりませんでした(ページ切替後)";
           break;
         }
 
-        const listRowData = extractListRowData(targetRow, colMap);
-        const taishoRaw = listRowData["カスタム 07-職員番号・旅行者・相手先"] || "";
-        const taishoInfo = window.ConcurLogic.classifyTaishoKubun(taishoRaw);
-        const effectiveKubun = taishoInfo.kubun || CONFIG.fallbackTaishoKubun;
-        const taishoReason = taishoInfo.kubun
-          ? taishoInfo.reason
-          : `${taishoInfo.reason} → 既定値「${effectiveKubun}」を使用`;
-
-        statusEl.textContent = `処理中: レポート ${r + 1}/${targetReportsCount}件目`;
-
-        const cellsInRow = Array.from(targetRow.querySelectorAll(".x-grid3-cell-inner"));
-        const titleCell = cellsInRow.find((c) => c.innerText.trim().length > 3) || targetRow;
-        targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
-        simulateExtClick(titleCell, CONFIG.reportOpenAction);
-
-        const opened = await waitForCondition(() => isReportDetailScreen(), CONFIG.timeoutMs, 200);
-        if (!opened) {
-          abortedReason = `レポート${r + 1}件目の詳細画面が開きませんでした`;
-          break;
-        }
-
-        await waitForCondition(() => getLeftExpenseRows().length > 0, 4000, 200);
-        const leftRows = getLeftExpenseRows();
-        const reportHeader = extractReportHeader();
-
-        const targetLineCount =
-          CONFIG.maxExpenseLines > 0 ? Math.min(leftRows.length, CONFIG.maxExpenseLines) : leftRows.length;
-
-        if (leftRows.length === 0) {
-          const record = buildErrorLogRecord(r, 0, reportHeader, listRowData, effectiveKubun, taishoReason, "明細が0件でした");
-          record["ステータス"] = "スキップ";
-          logRecords.push(record);
-        }
-
-        for (let i = 0; i < targetLineCount; i++) {
-          // ★追加: この明細の処理を始める直前の、抑制済みダイアログの件数を記録しておく
-          const dialogCountBeforeLine = getSuppressedNativeDialogCount();
-
-          const latestRows = getLeftExpenseRows();
-          const expenseRow = latestRows[i];
-          if (!expenseRow) break;
-
-          const prevSnapshot = JSON.stringify(extractFormDetails(true));
-          const expenseCells = Array.from(expenseRow.querySelectorAll(".x-grid3-cell-inner"));
-          const clickCell =
-            expenseCells.find((c) => !c.querySelector(".x-grid3-row-checker") && c.innerText.trim() !== "") ||
-            expenseCells[0] ||
-            expenseRow;
-
-          expenseRow.scrollIntoView({ behavior: "smooth", block: "center" });
-          simulateExtClick(clickCell, "click");
-          if (typeof clickCell.click === "function") clickCell.click();
-
-          await sleep(500);
-
-          await dismissUnsavedChangesDialogIfPresent(!CONFIG.dryRun);
-
-          const tabReady = await ensureExpenseDetailTabActive(CONFIG.timeoutMs);
-
-          if (!tabReady) {
-            const reasonText = `${CONFIG.timeoutMs / 1000}秒以内に「経費タイプ」の値を取得できなかったため、この明細をスキップしました`;
-            logDiagnostics(`レポート${r + 1}-明細${i + 1}: ${reasonText}`);
-
-            const record = buildErrorLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, reasonText);
-            const dialogNote = buildSuppressedDialogNote(dialogCountBeforeLine);
-            if (dialogNote) record["詳細"] = `${record["詳細"]} ／ ${dialogNote}`;
-            logRecords.push(record);
-
-            if (CONFIG.stopOnExpenseTypeTimeout) {
-              abortedReason = `レポート${r + 1}・明細${i + 1}で「経費タイプ」の取得に${CONFIG.timeoutMs / 1000}秒以上かかったため、全処理を停止しました`;
-              break;
-            }
-
-            statusEl.textContent = `処理中: レポート ${r + 1}/${targetReportsCount}件目（${i + 1}/${targetLineCount}明細・タイムアウト）`;
-            if (i < targetLineCount - 1) await sleep(400);
-            continue;
+        for (let localIndex = 0; localIndex < currentRows.length; localIndex++) {
+          if (maxReportsLimit > 0 && processedReports >= maxReportsLimit) {
+            break pageLoop;
           }
 
-          const formReady = await waitForCondition(() => {
-            if (!hasVisibleExpenseForm()) return false;
-            if (i > 0) {
-              const currentSnapshot = JSON.stringify(extractFormDetails(true));
-              const isRowSelected = expenseRow.classList.contains("x-grid3-row-selected");
-              return currentSnapshot !== prevSnapshot || isRowSelected;
-            }
-            return true;
-          }, 3000, 200);
-
-          let result;
-          if (!formReady) {
-            logDiagnostics(`レポート${r + 1}-明細${i + 1}: 明細フォームが表示されませんでした`);
-            result = {
-              status: "エラー",
-              detail: "明細フォーム表示タイムアウト",
-              saveStatus: "未保存",
-              formDetails: {},
-              plan: null,
-              fieldDisplayValues: {},
-            };
-          } else {
-            await waitForFormStable(3500, 500);
-            result = await processOneExpenseLine(rulesBundle, effectiveKubun);
+          // 明細を開く前に、現ページの最新の行一覧を取り直す
+          // (前のレポート処理で一覧へ戻った際にDOMが再生成されている可能性があるため)
+          const latestPageRows = getVisibleReportRows();
+          const targetRow = latestPageRows[localIndex];
+          if (!targetRow) {
+            abortedReason = `レポート${processedReports + 1}件目の行が見つかりません`;
+            break pageLoop;
           }
 
-          const record = buildResultLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, result);
-
-          // ★追加: この明細の処理中に抑制されたネイティブダイアログがあれば、詳細に注記する
-          const dialogNote = buildSuppressedDialogNote(dialogCountBeforeLine);
-          if (dialogNote) {
-            record["詳細"] = record["詳細"] ? `${record["詳細"]} ／ ${dialogNote}` : dialogNote;
-          }
-
-          logRecords.push(record);
-
-          statusEl.textContent = `処理中: レポート ${r + 1}/${targetReportsCount}件目（${i + 1}/${targetLineCount}明細）`;
-          if (i < targetLineCount - 1) await sleep(400);
-        }
-
-        if (abortedReason) break;
-
-        if (targetLineCount < leftRows.length) {
-          const record = buildErrorLogRecord(
-            r,
-            targetLineCount,
-            reportHeader,
-            listRowData,
-            effectiveKubun,
-            taishoReason,
-            `config.jsonのmaxExpenseLines(${CONFIG.maxExpenseLines})により未処理`
+          const result = await processOneReport(
+            processedReports,
+            targetRow,
+            colMap,
+            rulesBundle,
+            logRecords,
+            statusEl,
+            totalLabel
           );
-          record["明細No"] = `${targetLineCount + 1}〜${leftRows.length}`;
-          record["ステータス"] = "スキップ";
-          logRecords.push(record);
+
+          if (result.aborted) {
+            abortedReason = result.aborted;
+            break pageLoop;
+          }
+
+          processedReports++;
         }
 
-        processedReports++;
-        if (processedReports >= targetReportsCount) break;
+        if (maxReportsLimit > 0 && processedReports >= maxReportsLimit) {
+          break pageLoop;
+        }
 
-        const returned = await returnToSearchResults();
-        if (!returned) {
-          abortedReason = "検索結果一覧へ戻れませんでした";
-          break;
+        // 現ページの全行を処理し終えたら、次ページがあるか確認してページ送りする
+        if (isNextPageDisabled()) {
+          break pageLoop; // 最後のページまで処理完了
+        }
+
+        statusEl.textContent = `次ページへ移動中...（累計 ${processedReports}件処理済）`;
+        const moved = await goToNextReportPage(CONFIG.timeoutMs);
+        if (!moved) {
+          abortedReason = `次ページへの切り替えに失敗しました（累計 ${processedReports}件処理済）`;
+          break pageLoop;
         }
       }
     } finally {
@@ -419,7 +467,7 @@ window.RyohiApp = window.RyohiApp || {};
     const successCount = logRecords.filter((r) => r["ステータス"] === "成功").length;
     const errorCount = logRecords.filter((r) => r["ステータス"] === "エラー").length;
     const skipCount = logRecords.filter((r) => r["ステータス"] === "スキップ").length;
-    const totalSuppressedDialogs = getSuppressedNativeDialogCount(); // ★追加
+    const totalSuppressedDialogs = getSuppressedNativeDialogCount();
 
     if (abortedReason) {
       statusEl.style.color = "#fca5a5";
