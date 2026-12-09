@@ -14,6 +14,24 @@ window.RyohiApp = window.RyohiApp || {};
     const NO_TAX_CODE = CONFIG.noTaxCode;
 
     const expenseTypeRaw = formDetails["経費タイプ"] || "";
+
+    // ★追加: config.jsonのtargetExpenseTypePrefixesによる経費タイプ先頭文字フィルタ。
+    // 配列が空の場合はフィルタなし(全ての経費タイプが対象)。
+    // 配列に値がある場合、経費タイプの先頭1文字がそのいずれかと一致しなければ対象外とする。
+    if (CONFIG.targetExpenseTypePrefixes.length > 0) {
+      const expenseTypePrefix = String(expenseTypeRaw || "").trim().charAt(0).toUpperCase();
+      const isTargetPrefix = CONFIG.targetExpenseTypePrefixes.includes(expenseTypePrefix);
+      if (!isTargetPrefix) {
+        return {
+          skip: true,
+          error: false,
+          reason: `経費タイプの先頭文字(${expenseTypePrefix || "(空)"})がconfig.jsonのtargetExpenseTypePrefixes(${CONFIG.targetExpenseTypePrefixes.join(
+            ", "
+          )})に含まれないため対象外（経費タイプ: ${expenseTypeRaw || "(空)"}）`,
+        };
+      }
+    }
+
     const himokuDaibunrui = window.ConcurLogic.judgeHimoku(rulesBundle.himoku.rules, expenseTypeRaw);
 
     if (himokuDaibunrui !== "旅費") {
@@ -28,6 +46,20 @@ window.RyohiApp = window.RyohiApp || {};
     const custom9Raw = formDetails["国内/国外"] || formDetails["国内／国外"] || "";
     const org4Raw = formDetails["目的"] || "";
     const orgUnit2Raw = formDetails["所管"] || "";
+
+    if (CONFIG.excludedSourceCodes.length > 0) {
+      const org3Code = window.ConcurLogic.extractCode(org3Raw);
+      const isExcludedSource = CONFIG.excludedSourceCodes.includes(org3Code);
+      if (isExcludedSource) {
+        return {
+          skip: true,
+          error: false,
+          reason: `財源(${org3Code || "(空)"})がconfig.jsonのexcludedSourceCodes(${CONFIG.excludedSourceCodes.join(
+            ", "
+          )})に含まれるため対象外（財源: ${org3Raw || "(空)"}）`,
+        };
+      }
+    }
 
     const kamokuRows = window.ConcurLogic.findKamokuRows(rulesBundle.kamoku.rules, org3Raw, custom9Raw, org4Raw);
     const kanjoCandidates = window.ConcurLogic.extractKanjoCandidates(kamokuRows);
@@ -45,9 +77,35 @@ window.RyohiApp = window.RyohiApp || {};
       kanjoCode = kanjoCandidates[0].code;
       kanjoDisplay = kanjoCandidates[0].name;
     } else {
-      const narrowed = window.ConcurLogic.narrowKanjoCandidatesByDefault(kanjoCandidates);
+      const org3Code = window.ConcurLogic.extractCode(org3Raw);
+      const priorityCategory = CONFIG.kanjoPriorityBySource[org3Code];
+
+      let narrowed = kanjoCandidates;
+      let appliedPriorityCategory = false;
+
+      if (priorityCategory) {
+        const filteredByCategory = window.ConcurLogic.filterKanjoCandidatesByCategory(
+          kanjoCandidates,
+          priorityCategory
+        );
+        if (filteredByCategory.length < kanjoCandidates.length) {
+          narrowed = filteredByCategory;
+          appliedPriorityCategory = true;
+        }
+      }
+
+      if (!appliedPriorityCategory) {
+        narrowed = window.ConcurLogic.narrowKanjoCandidatesByDefault(kanjoCandidates);
+      }
+
       kanjoCode = narrowed[0].code;
       kanjoDisplay = narrowed[0].name;
+
+      if (appliedPriorityCategory) {
+        log.autoSelections.push(
+          `勘定科目:財源(${org3Code})のconfig優先設定「${priorityCategory}」により候補${kanjoCandidates.length}件中「${kanjoDisplay}」を自動選択`
+        );
+      }
       if (narrowed.length > 1) {
         log.autoSelections.push(`勘定科目:候補${narrowed.length}件中「${kanjoDisplay}」を自動選択`);
       }

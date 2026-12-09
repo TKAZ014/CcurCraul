@@ -6,6 +6,42 @@ window.RyohiApp = window.RyohiApp || {};
 (() => {
   const injected = window.ConcurBatchConfig || {};
 
+  const ALLOWED_KANJO_CATEGORIES = ["教育", "研究", "診療", "支援", "一般"];
+  function sanitizeKanjoPriorityBySource(raw) {
+    const result = {};
+    if (!raw || typeof raw !== "object") return result;
+
+    Object.entries(raw).forEach(([sourceCode, category]) => {
+      if (ALLOWED_KANJO_CATEGORIES.includes(category)) {
+        result[String(sourceCode).trim()] = category;
+      } else {
+        console.warn(
+          `【Concur旅費入力補助バッチ】config.jsonのkanjoPriorityBySource["${sourceCode}"]に指定された値「${category}」は無効です(許可値: ${ALLOWED_KANJO_CATEGORIES.join(
+            "/"
+          )})。この財源コードの優先設定は無視されます。`
+        );
+      }
+    });
+
+    return result;
+  }
+
+  function sanitizeExcludedSourceCodes(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((v) => String(v ?? "").trim())
+      .filter((v) => v.length > 0);
+  }
+
+  // ★追加: targetExpenseTypePrefixesの値を検証し、大文字化した文字列配列に正規化する。
+  // 配列でない、または要素が無効な場合は空配列(=フィルタなし)として扱う。
+  function sanitizeTargetExpenseTypePrefixes(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((v) => String(v ?? "").trim().toUpperCase())
+      .filter((v) => v.length > 0);
+  }
+
   const CONFIG = {
     reportOpenAction: "click",
     backLinkSelector: "#reports-backlink",
@@ -14,17 +50,21 @@ window.RyohiApp = window.RyohiApp || {};
       typeof injected.maxReports === "number" && injected.maxReports > 0
         ? Math.floor(injected.maxReports)
         : 3,
-    // ★追加: 1レポートあたりに処理する明細件数の上限。0または未指定なら無制限。
     maxExpenseLines:
       typeof injected.maxExpenseLines === "number" && injected.maxExpenseLines > 0
         ? Math.floor(injected.maxExpenseLines)
         : 0,
     dryRun: typeof injected.dryRun === "boolean" ? injected.dryRun : true,
+    stopOnExpenseTypeTimeout:
+      typeof injected.stopOnExpenseTypeTimeout === "boolean" ? injected.stopOnExpenseTypeTimeout : true,
     fallbackTaishoKubun: injected.fallbackTaishoKubun || "教職員等",
     noTaxCode: injected.noTaxCode || "91",
+    kanjoPriorityBySource: sanitizeKanjoPriorityBySource(injected.kanjoPriorityBySource),
+    excludedSourceCodes: sanitizeExcludedSourceCodes(injected.excludedSourceCodes),
+    // ★追加: 処理対象とする経費タイプの先頭文字の一覧(空配列ならフィルタなし)
+    targetExpenseTypePrefixes: sanitizeTargetExpenseTypePrefixes(injected.targetExpenseTypePrefixes),
   };
 
-  // extractor.js が参照する項目（旅費データ収集アプリと同じ内容）
   const REQUIRED_REPORT_HEADER_FIELDS = [
     "用務初日",
     "用務最終日",
@@ -61,14 +101,11 @@ window.RyohiApp = window.RyohiApp || {};
     "ExpName": "経費タイプ",
   };
 
-  // ★変更: 実行時にも設定内容と意味が分かるよう、見やすく整形してログ出力する
   console.log(
     "%c【Concur旅費入力補助バッチ】config.json 反映完了",
     "color:#2563eb; font-weight:bold;"
   );
-  console.log(
-    `  - maxReports(処理レポート上限件数): ${CONFIG.maxReports}`
-  );
+  console.log(`  - maxReports(処理レポート上限件数): ${CONFIG.maxReports}`);
   console.log(
     `  - maxExpenseLines(1レポートあたりの処理明細上限): ${
       CONFIG.maxExpenseLines > 0 ? CONFIG.maxExpenseLines + "件" : "無制限"
@@ -88,11 +125,26 @@ window.RyohiApp = window.RyohiApp || {};
         : "→ その明細だけスキップして続行します"
     }`
   );
+  console.log(`  - fallbackTaishoKubun(対象者区分の既定値): ${CONFIG.fallbackTaishoKubun}`);
+  console.log(`  - noTaxCode(不課税時の税区分コード): ${CONFIG.noTaxCode}`);
   console.log(
-    `  - fallbackTaishoKubun(対象者区分の既定値): ${CONFIG.fallbackTaishoKubun}`
+    `  - kanjoPriorityBySource(財源別の勘定科目優先区分): ${
+      Object.keys(CONFIG.kanjoPriorityBySource).length > 0
+        ? JSON.stringify(CONFIG.kanjoPriorityBySource)
+        : "(未設定)"
+    }`
   );
   console.log(
-    `  - noTaxCode(不課税時の税区分コード): ${CONFIG.noTaxCode}`
+    `  - excludedSourceCodes(除外する財源コード): ${
+      CONFIG.excludedSourceCodes.length > 0 ? CONFIG.excludedSourceCodes.join(", ") : "(未設定=全財源が対象)"
+    }`
+  );
+  console.log(
+    `  - targetExpenseTypePrefixes(処理対象の経費タイプ先頭文字): ${
+      CONFIG.targetExpenseTypePrefixes.length > 0
+        ? CONFIG.targetExpenseTypePrefixes.join(", ")
+        : "(未設定=先頭文字によるフィルタなし)"
+    }`
   );
 
   window.RyohiApp.config = { CONFIG, REQUIRED_REPORT_HEADER_FIELDS, FALLBACK_FIELD_LABELS };
