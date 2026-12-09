@@ -15,9 +15,6 @@ window.RyohiApp = window.RyohiApp || {};
 
     const expenseTypeRaw = formDetails["経費タイプ"] || "";
 
-    // ★追加: config.jsonのtargetExpenseTypePrefixesによる経費タイプ先頭文字フィルタ。
-    // 配列が空の場合はフィルタなし(全ての経費タイプが対象)。
-    // 配列に値がある場合、経費タイプの先頭1文字がそのいずれかと一致しなければ対象外とする。
     if (CONFIG.targetExpenseTypePrefixes.length > 0) {
       const expenseTypePrefix = String(expenseTypeRaw || "").trim().charAt(0).toUpperCase();
       const isTargetPrefix = CONFIG.targetExpenseTypePrefixes.includes(expenseTypePrefix);
@@ -47,16 +44,19 @@ window.RyohiApp = window.RyohiApp || {};
     const org4Raw = formDetails["目的"] || "";
     const orgUnit2Raw = formDetails["所管"] || "";
 
-    if (CONFIG.excludedSourceCodes.length > 0) {
+    // ★変更: config.jsonのtargetSourceCodesによる財源フィルタ(ホワイトリスト方式)。
+    // 配列が空の場合は全財源を処理対象とする(フィルタなし)。
+    // 配列に値がある場合、画面の財源コードがそのいずれかと一致しなければ対象外とする。
+    if (CONFIG.targetSourceCodes.length > 0) {
       const org3Code = window.ConcurLogic.extractCode(org3Raw);
-      const isExcludedSource = CONFIG.excludedSourceCodes.includes(org3Code);
-      if (isExcludedSource) {
+      const isTargetSource = CONFIG.targetSourceCodes.includes(org3Code);
+      if (!isTargetSource) {
         return {
           skip: true,
           error: false,
-          reason: `財源(${org3Code || "(空)"})がconfig.jsonのexcludedSourceCodes(${CONFIG.excludedSourceCodes.join(
+          reason: `財源(${org3Code || "(空)"})がconfig.jsonのtargetSourceCodes(${CONFIG.targetSourceCodes.join(
             ", "
-          )})に含まれるため対象外（財源: ${org3Raw || "(空)"}）`,
+          )})に含まれないため対象外（財源: ${org3Raw || "(空)"}）`,
         };
       }
     }

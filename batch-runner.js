@@ -3,7 +3,7 @@
 // 検索結果一覧の全レポート・全明細を巡回し、ルールエンジンで判定した
 // 値を入力エンジンで自動入力。結果をCSVログに出力する。
 // 検索結果が複数ページにわたる場合、ページ送りを行いながら継続する。
-// 大量件数処理時はメモリ節約のため、一定件数ごとにログを分割保存する。
+// 大量件数処理時はメモリ節約のため、一定「レポート件数」ごとにログを分割保存する。
 // ===================================================================
 window.RyohiApp = window.RyohiApp || {};
 
@@ -40,8 +40,6 @@ window.RyohiApp = window.RyohiApp || {};
     return values.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",") + "\r\n";
   }
 
-  // ★変更: ファイル名生成にpartNo(分割番号)を含められるようにする。
-  // partNoがnullの場合(分割なし)は従来通りの名前になる。
   function generateLogFilename(baseTimestamp, partNo) {
     const suffix = partNo ? `_part${partNo}` : "";
     return `入力補助ログ_${baseTimestamp}${suffix}.csv`;
@@ -93,7 +91,6 @@ window.RyohiApp = window.RyohiApp || {};
     "詳細",
   ];
 
-  // ★追加: logRecords配列をCSVファイルとして書き出すヘルパー。
   async function writeLogRecordsToFile(dirHandle, filename, records) {
     if (!dirHandle || records.length === 0) return;
     const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
@@ -396,7 +393,6 @@ window.RyohiApp = window.RyohiApp || {};
     return { aborted: null };
   }
 
-  // ★追加: 経過時間・処理速度・残り予測時間をコンソールに出力する
   function logProgressIfNeeded(processedReports, totalLabel, startTime) {
     if (CONFIG.progressLogIntervalReports <= 0) return;
     if (processedReports === 0 || processedReports % CONFIG.progressLogIntervalReports !== 0) return;
@@ -430,30 +426,38 @@ window.RyohiApp = window.RyohiApp || {};
     const colMap = getReportGridColumnMap();
     const baseTimestamp = buildTimestamp();
     let logRecords = [];
-    let logPartNo = CONFIG.maxLogRecordsPerFile > 0 ? 1 : null;
+    let logPartNo = CONFIG.maxReportsPerLogFile > 0 ? 1 : null;
+    // ★追加: 現在のファイルに何レポート分が入っているかを数えるカウンタ(行数ではなくレポート数)
+    let reportsInCurrentFile = 0;
     const savedFilenames = [];
     let processedReports = 0;
     let abortedReason = null;
     const totalLabel = maxReportsLimit > 0 ? maxReportsLimit : "全件";
     const startTime = Date.now();
 
-    // ★追加: logRecordsが分割単位に達していたら書き出してクリアするヘルパー
+    // ★変更: 「レポート件数」基準で分割判定するヘルパーに変更。
+    // force=trueの場合は件数に関わらず必ず書き出す(最終フラッシュ用)。
     async function flushLogRecordsIfNeeded(force) {
       if (!dirHandle) return;
-      const shouldFlushBySize = CONFIG.maxLogRecordsPerFile > 0 && logRecords.length >= CONFIG.maxLogRecordsPerFile;
-      if (!shouldFlushBySize && !force) return;
-      if (logRecords.length === 0) return;
+      const shouldFlushByReportCount =
+        CONFIG.maxReportsPerLogFile > 0 && reportsInCurrentFile >= CONFIG.maxReportsPerLogFile;
+      if (!shouldFlushByReportCount && !force) return;
+      if (logRecords.length === 0) {
+        reportsInCurrentFile = 0;
+        return;
+      }
 
       const filename = generateLogFilename(baseTimestamp, logPartNo);
       await writeLogRecordsToFile(dirHandle, filename, logRecords);
       savedFilenames.push(filename);
 
       console.log(
-        `%c【Concur旅費入力補助バッチ】ログを書き出しました: ${filename}（${logRecords.length}件）`,
+        `%c【Concur旅費入力補助バッチ】ログを書き出しました: ${filename}（${reportsInCurrentFile}レポート分・${logRecords.length}行）`,
         "color:#2563eb;"
       );
 
       logRecords = [];
+      reportsInCurrentFile = 0;
       if (logPartNo !== null) logPartNo++;
     }
 
@@ -494,12 +498,12 @@ window.RyohiApp = window.RyohiApp || {};
             }
 
             processedReports++;
+            reportsInCurrentFile++; // ★追加: このレポート分を「現在のファイルの集計」に加算
 
             await flushLogRecordsIfNeeded(false);
 
             logProgressIfNeeded(processedReports, typeof totalLabel === "number" ? totalLabel : null, startTime);
 
-            // ★追加: config.jsonのrestIntervalReports/restDurationMsに従って小休止を挟む
             if (
               CONFIG.restIntervalReports > 0 &&
               CONFIG.restDurationMs > 0 &&

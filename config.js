@@ -26,7 +26,7 @@ window.RyohiApp = window.RyohiApp || {};
     return result;
   }
 
-  function sanitizeExcludedSourceCodes(raw) {
+  function sanitizeStringArray(raw) {
     if (!Array.isArray(raw)) return [];
     return raw
       .map((v) => String(v ?? "").trim())
@@ -58,22 +58,22 @@ window.RyohiApp = window.RyohiApp || {};
     fallbackTaishoKubun: injected.fallbackTaishoKubun || "教職員等",
     noTaxCode: injected.noTaxCode || "91",
     kanjoPriorityBySource: sanitizeKanjoPriorityBySource(injected.kanjoPriorityBySource),
-    excludedSourceCodes: sanitizeExcludedSourceCodes(injected.excludedSourceCodes),
+    allKnownSourceCodes: sanitizeStringArray(injected.allKnownSourceCodes),
+    // ★変更: excludedSourceCodes(ブラックリスト) → targetSourceCodes(ホワイトリスト)に戻す
+    targetSourceCodes: sanitizeStringArray(injected.targetSourceCodes),
     targetExpenseTypePrefixes: sanitizeTargetExpenseTypePrefixes(injected.targetExpenseTypePrefixes),
-    maxLogRecordsPerFile:
-      typeof injected.maxLogRecordsPerFile === "number" && injected.maxLogRecordsPerFile > 0
-        ? Math.floor(injected.maxLogRecordsPerFile)
+    maxReportsPerLogFile:
+      typeof injected.maxReportsPerLogFile === "number" && injected.maxReportsPerLogFile > 0
+        ? Math.floor(injected.maxReportsPerLogFile)
         : 0,
     progressLogIntervalReports:
       typeof injected.progressLogIntervalReports === "number" && injected.progressLogIntervalReports > 0
         ? Math.floor(injected.progressLogIntervalReports)
         : 0,
-    // ★追加: レポート何件ごとに小休止を挟むか。0以下なら小休止なし。
     restIntervalReports:
       typeof injected.restIntervalReports === "number" && injected.restIntervalReports > 0
         ? Math.floor(injected.restIntervalReports)
         : 0,
-    // ★追加: 小休止の時間(ミリ秒)。restIntervalReportsが0以下の場合は使用されない。
     restDurationMs:
       typeof injected.restDurationMs === "number" && injected.restDurationMs > 0
         ? Math.floor(injected.restDurationMs)
@@ -150,10 +150,49 @@ window.RyohiApp = window.RyohiApp || {};
     }`
   );
   console.log(
-    `  - excludedSourceCodes(除外する財源コード): ${
-      CONFIG.excludedSourceCodes.length > 0 ? CONFIG.excludedSourceCodes.join(", ") : "(未設定=全財源が対象)"
+    `  - targetSourceCodes(処理対象の財源コード): ${
+      CONFIG.targetSourceCodes.length > 0 ? CONFIG.targetSourceCodes.join(", ") : "(未設定=全財源が対象)"
     }`
   );
+
+  // ★変更: ホワイトリスト方式向けの表示に変更。
+  // targetSourceCodesに入っているものが「アクティブ」、入っていないものが「未対応」として表示する。
+  if (CONFIG.allKnownSourceCodes.length > 0) {
+    const activeSourceCodes =
+      CONFIG.targetSourceCodes.length > 0
+        ? CONFIG.allKnownSourceCodes.filter((code) => CONFIG.targetSourceCodes.includes(code))
+        : CONFIG.allKnownSourceCodes; // targetSourceCodesが空=全財源が対象
+
+    const inactiveSourceCodes = CONFIG.allKnownSourceCodes.filter((code) => !activeSourceCodes.includes(code));
+
+    const unknownTargetCodes = CONFIG.targetSourceCodes.filter(
+      (code) => !CONFIG.allKnownSourceCodes.includes(code)
+    );
+
+    console.log(
+      `  - allKnownSourceCodes(財源コード全体・${CONFIG.allKnownSourceCodes.length}件): ${CONFIG.allKnownSourceCodes.join(", ")}`
+    );
+    console.log(
+      `%c  → 現在処理対象(アクティブ)の財源(${activeSourceCodes.length}件): ${
+        activeSourceCodes.length > 0 ? activeSourceCodes.join(", ") : "(なし)"
+      }`,
+      "color:#16a34a; font-weight:bold;"
+    );
+    console.log(
+      `%c  → まだ未対応の財源(${inactiveSourceCodes.length}件): ${
+        inactiveSourceCodes.length > 0 ? inactiveSourceCodes.join(", ") : "(なし)"
+      }`,
+      "color:#dc2626;"
+    );
+    if (unknownTargetCodes.length > 0) {
+      console.warn(
+        `【Concur旅費入力補助バッチ】targetSourceCodesに、allKnownSourceCodesに存在しないコードが含まれています: ${unknownTargetCodes.join(
+          ", "
+        )}（入力ミスの可能性があります）`
+      );
+    }
+  }
+
   console.log(
     `  - targetExpenseTypePrefixes(処理対象の経費タイプ先頭文字): ${
       CONFIG.targetExpenseTypePrefixes.length > 0
@@ -162,8 +201,8 @@ window.RyohiApp = window.RyohiApp || {};
     }`
   );
   console.log(
-    `  - maxLogRecordsPerFile(ログ分割単位): ${
-      CONFIG.maxLogRecordsPerFile > 0 ? CONFIG.maxLogRecordsPerFile + "件ごとに分割" : "分割なし(最後に1ファイル)"
+    `  - maxReportsPerLogFile(ログ分割単位・レポート件数基準): ${
+      CONFIG.maxReportsPerLogFile > 0 ? CONFIG.maxReportsPerLogFile + "レポートごとに分割" : "分割なし(最後に1ファイル)"
     }`
   );
   console.log(
