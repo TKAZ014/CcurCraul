@@ -17,10 +17,10 @@
     "restDurationMs": "restIntervalReports で指定した件数ごとに挟む小休止の時間(ミリ秒)。"
   },
 
-  "maxReports": 5,
-  "maxExpenseLines": 20,
+  "maxReports": 1000,
+  "maxExpenseLines": 30,
   "dryRun": false,
-  "stopOnExpenseTypeTimeout": true,
+  "stopOnExpenseTypeTimeout": false,
   "fallbackTaishoKubun": "教職員等",
   "noTaxCode": "91",
   "kanjoPriorityBySource": {
