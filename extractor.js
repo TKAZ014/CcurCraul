@@ -17,6 +17,7 @@ window.RyohiApp = window.RyohiApp || {};
     findVisibleModalButtonByText,
     findPagingButtonByClass,
     getPagingInfoText,
+    getSafeTabClickTarget,
   } = window.RyohiApp.dom;
 
   function getVisibleReportRows() {
@@ -462,9 +463,17 @@ window.RyohiApp = window.RyohiApp || {};
     return false;
   }
 
+  // ★変更: パネル幅が狭いタブ構成では、非アクティブなタブのliは
+  // 常にdisplay:noneになる(ExtJSのタブオーバーフロー仕様)。
+  // これは「消失」ではなく通常状態なので、可視性チェックを外し、
+  // DOM上に存在しさえすればクリック対象として返す。
+  // (click()やdispatchEventは非表示要素にも発火できるため問題ない)
   function findExpenseTabListItem() {
-    const li = document.getElementById("ExpenseTabPanel__expenseForm-Tab-Cards");
-    return li && isElementVisible(li) ? li : null;
+    return document.getElementById("ExpenseTabPanel__expenseForm-Tab-Cards");
+  }
+
+  function doesExpenseDetailTabExistInDom() {
+    return Boolean(document.getElementById("ExpenseTabPanel__expenseForm-Tab-Cards"));
   }
 
   function isTabListItemActive(li) {
@@ -504,36 +513,6 @@ window.RyohiApp = window.RyohiApp || {};
       await sleep(500);
     }
     return true;
-  }
-
-  async function ensureExpenseDetailTabActive(timeoutMs = CONFIG.timeoutMs) {
-    const startTime = Date.now();
-    const CLICK_COOLDOWN_MS = 1500;
-    let lastClickTime = 0;
-
-    while (Date.now() - startTime < timeoutMs) {
-      await dismissUnsavedChangesDialogIfPresent(!CONFIG.dryRun);
-
-      if (getExpenseTypeValue()) {
-        return true;
-      }
-
-      const tabLi = findExpenseTabListItem();
-
-      if (tabLi && !isTabListItemActive(tabLi)) {
-        const now = Date.now();
-        if (now - lastClickTime > CLICK_COOLDOWN_MS) {
-          const anchor = tabLi.querySelector("a.x-tab-right") || tabLi.querySelector("a") || tabLi;
-          if (typeof anchor.click === "function") anchor.click();
-          simulateExtClick(anchor, "click");
-          lastClickTime = now;
-        }
-      }
-
-      await sleep(200);
-    }
-
-    return false;
   }
 
   function matchRequiredHeaderKey(label) {
@@ -601,7 +580,7 @@ window.RyohiApp = window.RyohiApp || {};
     return result;
   }
 
-  function extractReportHeader() {
+    function extractReportHeader() {
     const titleSpan = document.querySelector("#ReportInfoDivForProcessor");
     const empSpan = document.querySelector("#ReportEmpName");
 
@@ -623,12 +602,31 @@ window.RyohiApp = window.RyohiApp || {};
     };
   }
 
+  // ★追加: レポート詳細画面が開いた直後、左側明細一覧より先にレポート名(タイトル)の
+  // 描画が追いついていないことがあり、extractReportHeader()を即座に呼ぶとレポート名が
+  // 空で取得されてしまうケースがあった。レポート名が取得できるまで(または一定時間まで)
+  // 待ってから取得するようにする。
+  async function waitAndExtractReportHeader(timeoutMs = 3000) {
+    const startTime = Date.now();
+    let header = extractReportHeader();
+
+    while (!header["レポート名"] && Date.now() - startTime < timeoutMs) {
+      await sleep(200);
+      header = extractReportHeader();
+    }
+
+    return header;
+  }
+
   async function returnToSearchResults() {
     if (!isReportDetailScreen() && getVisibleReportRows().length > 0) return true;
 
     const backLink = findBackToListLink();
     if (!backLink) {
-      console.error("  <- 【エラー】#reports-backlink が見つかりませんでした。");
+      // ★変更: console.error → console.warn
+      // (この状況自体は呼び出し元でabortedReasonとして正しくハンドリングされる想定内の事象であり、
+      //  拡張機能の「エラー」一覧に残して毎回手動で消す必要があるものではないため)
+      console.warn("  <- 【警告】#reports-backlink が見つかりませんでした。");
       return false;
     }
 
@@ -651,7 +649,97 @@ window.RyohiApp = window.RyohiApp || {};
     return returned;
   }
 
-  function logDiagnostics(contextMsg) {
+  // ★追加: 「行をクリックしても内容が変化しない」問題の根本原因を特定するための診断。
+  // ①クリックした行自体に選択クラスが付いているか
+  // ②実際に選択状態になっている行がどれか(ズレて別の行が選ばれていないか)
+  // ③クリック座標の位置に実際に何があるか(要素の重なり・ズレの検出)
+  function captureRowSelectionDiagnostics(expenseRow, clickCell) {
+    try {
+      const allRows = Array.from(document.querySelectorAll(".x-grid3-row"));
+      const selectedRows = allRows.filter((r) => r.classList.contains("x-grid3-row-selected"));
+
+      const rect = clickCell.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      const elAtPoint = document.elementFromPoint(centerX, centerY);
+
+      return {
+        targetRowId: expenseRow.id || "(idなし)",
+        targetRowIsSelected: expenseRow.classList.contains("x-grid3-row-selected"),
+        selectedRowIds: selectedRows.map((r) => r.id || "(idなし)"),
+        selectedRowTexts: selectedRows.map((r) => r.innerText.replace(/\s+/g, " ").trim().slice(0, 60)),
+        clickCellRect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        elementAtClickPoint: elAtPoint
+          ? `${elAtPoint.tagName}.${elAtPoint.className} id=${elAtPoint.id}`.slice(0, 150)
+          : "(取得不可)",
+        elementAtClickPointIsInsideTargetRow: elAtPoint ? expenseRow.contains(elAtPoint) : false,
+      };
+    } catch (e) {
+      return { error: e && e.message };
+    }
+  }
+
+  // ★追加: 時系列での状態変化を記録するための軽量スナップショット取得。
+  // 「最後の行だけ失敗する」原因を、推測でなく実際のタイムラインで確認するため。
+  function captureQuickStateSnapshot() {
+    const expenseTypeVal = getExpenseTypeValue();
+    const expenseLi = document.getElementById("ExpenseTabPanel__expenseForm-Tab-Cards");
+    const summaryLi = document.getElementById("ExpenseTabPanel__EntryLineItemSummary-Tab");
+    return {
+      t: Date.now(),
+      expenseType: expenseTypeVal || "(空)",
+      expenseTabActive: expenseLi ? expenseLi.classList.contains("x-tab-strip-active") : null,
+      expenseTabDisplay: expenseLi ? expenseLi.style.display : "(li無し)",
+      summaryTabActive: summaryLi ? summaryLi.classList.contains("x-tab-strip-active") : null,
+    };
+  }
+
+  // ★追加: 「最後の行だけクリックが効かない」原因調査用。
+  // 現在取得できている全ての明細行の、位置・テキスト・構造を一覧化する。
+  // 特に「同じ内容の行が重複して存在する」「最後の行だけ構造が違う」等を
+  // 確認するために使う。
+  function captureAllLeftRowsInfo() {
+    const rows = getLeftExpenseRows();
+    return rows.map((row, idx) => {
+      const rect = row.getBoundingClientRect();
+      const text = row.innerText.replace(/\s+/g, " ").trim().slice(0, 60);
+      const hasChecker = Boolean(row.querySelector(".x-grid3-row-checker"));
+      const isSelected = row.classList.contains("x-grid3-row-selected");
+      const gridAncestorId = row.closest(".x-grid3") ? row.closest(".x-grid3").id : "(無し)";
+      return {
+        index: idx,
+        rowId: row.id || "(idなし)",
+        rect: { left: Math.round(rect.left), top: Math.round(rect.top), width: Math.round(rect.width) },
+        text,
+        hasChecker,
+        isSelected,
+        gridAncestorId,
+      };
+    });
+  }
+
+  // ★追加: 明細を開く前に、左側一覧の行テキストから経費タイプの先頭文字(例:"A10."→"A")を
+  // 読み取るためのヘルパー。D02(補足情報入力)等、config.jsonのtargetExpenseTypePrefixesで
+  // 元から対象外となる行を、わざわざ明細を開かずに判定できるようにする。
+  function getExpenseTypePrefixFromRowText(rowText) {
+    const match = String(rowText || "").match(/([A-Za-z])\d{2}\./);
+    return match ? match[1].toUpperCase() : "";
+  }
+
+  // ★追加: 明細行の中から「経費タイプ」列のセル(例:"A10.移動雑費（基準額）")を
+  // そのまま取得する。クリック前(一覧表示時点)でもログに正しい経費タイプ名を
+  // 残せるようにするため、行全体のテキストではなく、該当セル単体のテキストを返す。
+  function getExpenseTypeTextFromRow(expenseRow) {
+    if (!expenseRow) return "";
+    const cells = Array.from(expenseRow.querySelectorAll(".x-grid3-cell-inner"));
+    const cell = cells.find((c) => /^[A-Za-z]\d{2}\./.test(c.innerText.trim()));
+    return cell ? cell.innerText.trim() : "";
+  }
+
+  // ★変更: 第2引数 targetRowEl を追加。
+  // 渡された場合、その行(明細行など)のHTMLも一緒に出力する。
+  // 「最後の行が本物の明細ではなかった」等の調査用。
+  function logDiagnostics(contextMsg, targetRowEl) {
     const visibleTabs = Array.from(document.querySelectorAll("ul.x-tab-strip li em > span > span, .x-tab-strip-text"))
       .filter((el) => isElementVisible(el))
       .map((el) => {
@@ -663,21 +751,40 @@ window.RyohiApp = window.RyohiApp || {};
     const allCount = getAllVisibleFieldElementsInArea(false).length;
     const leftRowCount = getLeftExpenseRows().length;
     const datarowCount = getVisibleDatarows(true).length;
+    const expenseTabExists = doesExpenseDetailTabExistInDom();
 
-    console.error(`【Concur旅費入力補助バッチ 診断ログ】${contextMsg}`);
-    console.error(`  - 見えているタブ一覧: ${JSON.stringify(visibleTabs)}`);
-    console.error(`  - 左明細行数: ${leftRowCount} / 項目数（詳細エリア内 / 画面全体 / Expense_datarow）: ${rightCount} / ${allCount} / ${datarowCount}`);
+    console.warn(`【Concur旅費入力補助バッチ 診断ログ】${contextMsg}`);
+    console.warn(`  - 見えているタブ一覧: ${JSON.stringify(visibleTabs)}`);
+    console.warn(`  - 「経費精算」タブ(固定ID)がDOM上に存在するか: ${expenseTabExists}`);
+    console.warn(`  - 左明細行数: ${leftRowCount} / 項目数（詳細エリア内 / 画面全体 / Expense_datarow）: ${rightCount} / ${allCount} / ${datarowCount}`);
+
+    // ★追加: クリック対象だった行自体のHTMLを出力する。
+    // 「合計行」など本来クリックすべきでない行を誤って明細行として拾っていないかを確認するため。
+    if (targetRowEl) {
+      try {
+        const rowHtml = targetRowEl.outerHTML ? targetRowEl.outerHTML.replace(/\s{2,}/g, " ") : String(targetRowEl);
+        const maxLen = 1500;
+        const truncated =
+          rowHtml.length > maxLen ? `${rowHtml.slice(0, maxLen)} ...(${rowHtml.length}文字中、省略)` : rowHtml;
+        console.warn(`  - [ROW_SNAPSHOT_START]`);
+        console.warn(truncated);
+        console.warn(`  - [ROW_SNAPSHOT_END]`);
+      } catch (e) {
+        console.warn(`  - 行HTML取得中にエラーが発生しました: ${e && e.message}`);
+      }
+    }
+
+    console.warn(`  - [DOM_SNAPSHOT_START]`);
+    console.warn(captureTabAreaSnapshot());
+    console.warn(`  - [DOM_SNAPSHOT_END]`);
   }
 
-  // 「次へ」ページングボタンが無効化されているか(=最後のページか)を判定する。
   function isNextPageDisabled() {
     const pageNext = findPagingButtonByClass("x-tbar-page-next");
     if (!pageNext) return true;
     return pageNext.container.classList.contains("x-item-disabled");
   }
 
-  // 「次へ」ページングボタンをクリックし、ページング情報テキスト
-  // (例:「5000 件中 1 - 10 を表示」)が変化するまで待つ。
   async function goToNextReportPage(timeoutMs = CONFIG.timeoutMs) {
     const pageNext = findPagingButtonByClass("x-tbar-page-next");
     if (!pageNext || pageNext.container.classList.contains("x-item-disabled")) {
@@ -701,7 +808,86 @@ window.RyohiApp = window.RyohiApp || {};
     return changed;
   }
 
-  window.RyohiApp.extractor = {
+  // ★追加: 「経費精算」タブ消失トラブルの調査用。
+  // ul.x-tab-strip を含む直近の.x-tab-panelコンテナだけをHTMLとして書き出す。
+  // 画面全体ではなく、タブ周辺だけに絞ることでコンソールにそのまま貼れるサイズにする。
+  function findTabStripContainer() {
+    const strip = document.querySelector("ul.x-tab-strip");
+    if (!strip) return null;
+    return strip.closest(".x-tab-panel") || strip.parentElement || strip;
+  }
+
+  function captureTabAreaSnapshot(maxLen = 6000) {
+    try {
+      const container = findTabStripContainer();
+      if (!container) return "(タブ領域のコンテナが見つかりませんでした)";
+      const html = container.outerHTML.replace(/\s{2,}/g, " ");
+      return html.length > maxLen
+        ? `${html.slice(0, maxLen)} ...(${html.length}文字中、省略)`
+        : html;
+    } catch (e) {
+      return `(スナップショット取得中にエラー: ${e && e.message})`;
+    }
+  }
+
+  function isExpenseTabHiddenBySummaryOnly() {
+    const expenseLi = document.getElementById("ExpenseTabPanel__expenseForm-Tab-Cards");
+    const summaryLi = document.getElementById("ExpenseTabPanel__EntryLineItemSummary-Tab");
+    if (!expenseLi || !summaryLi) return false;
+
+    const expenseHidden = expenseLi.style.display === "none" || !isElementVisible(expenseLi);
+    const summaryActive = summaryLi.classList.contains("x-tab-strip-active");
+    return expenseHidden && summaryActive;
+  }
+
+  async function ensureExpenseDetailTabActive(timeoutMs = CONFIG.timeoutMs) {
+    const startTime = Date.now();
+    const CLICK_COOLDOWN_MS = 1000; // ★変更: 1500→1000に短縮し、クリック試行回数を増やす
+    // ★変更: 今回の調査で、真の原因は「タブが隠れているため一度もクリックされていなかった」ことだと判明。
+    // クリックが正しく機能する前提に立ち、ここは「クリックを複数回試しても
+    // 全く反応がない場合の最終フォールバック」として、しきい値を引き上げて誤爆を防ぐ。
+    const MIN_ELAPSED_BEFORE_GIVING_UP_MS = 4000;
+    const MIN_CLICK_ATTEMPTS_BEFORE_GIVING_UP = 3;
+    let lastClickTime = 0;
+    let clickAttempts = 0;
+
+    while (Date.now() - startTime < timeoutMs) {
+      await dismissUnsavedChangesDialogIfPresent(!CONFIG.dryRun);
+
+      if (getExpenseTypeValue()) {
+        return { ready: true };
+      }
+
+      const tabLi = findExpenseTabListItem();
+
+      if (tabLi && !isTabListItemActive(tabLi)) {
+        const now = Date.now();
+        if (now - lastClickTime > CLICK_COOLDOWN_MS) {
+          const anchor = getSafeTabClickTarget(tabLi);
+          if (anchor && typeof anchor.click === "function") {
+            anchor.click();
+          }
+          lastClickTime = now;
+          clickAttempts++;
+        }
+      }
+
+      const elapsed = Date.now() - startTime;
+      if (
+        elapsed >= MIN_ELAPSED_BEFORE_GIVING_UP_MS &&
+        clickAttempts >= MIN_CLICK_ATTEMPTS_BEFORE_GIVING_UP &&
+        isExpenseTabHiddenBySummaryOnly()
+      ) {
+        return { ready: false, reason: "not-expense-line" };
+      }
+
+      await sleep(200);
+    }
+
+    return { ready: false, reason: "timeout" };
+  }
+
+    window.RyohiApp.extractor = {
     getVisibleReportRows,
     getReportGridColumnMap,
     extractListRowData,
@@ -712,6 +898,7 @@ window.RyohiApp = window.RyohiApp || {};
     extractFormDetails,
     ensureExpenseTabActive,
     findExpenseTabListItem,
+    doesExpenseDetailTabExistInDom,
     isExpenseTypeFieldPresent,
     getExpenseTypeValue,
     isUnsavedChangesDialogPresent,
@@ -723,5 +910,12 @@ window.RyohiApp = window.RyohiApp || {};
     logDiagnostics,
     isNextPageDisabled,
     goToNextReportPage,
+    isExpenseTabHiddenBySummaryOnly,     // ← 前回の修正で追加済みか確認
+    captureRowSelectionDiagnostics,       // ★今回追加
+    captureQuickStateSnapshot,
+    captureAllLeftRowsInfo,
+    getExpenseTypePrefixFromRowText,
+    getExpenseTypeTextFromRow,
+    waitAndExtractReportHeader,
   };
 })();

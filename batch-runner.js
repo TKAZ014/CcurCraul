@@ -16,6 +16,7 @@ window.RyohiApp = window.RyohiApp || {};
     isReportDetailScreen,
     getNewSuppressedNativeDialogs,
     getSuppressedNativeDialogCount,
+    scrollIntoViewAndSettle, // ★追加: スクロール完了待ち付きのscrollIntoView
   } = window.RyohiApp.dom;
   const {
     getVisibleReportRows,
@@ -26,6 +27,7 @@ window.RyohiApp = window.RyohiApp || {};
     waitForFormStable,
     extractFormDetails,
     ensureExpenseDetailTabActive,
+    doesExpenseDetailTabExistInDom,
     dismissUnsavedChangesDialogIfPresent,
     extractReportHeader,
     returnToSearchResults,
@@ -251,6 +253,57 @@ window.RyohiApp = window.RyohiApp || {};
     };
   }
 
+  // 明細行をクリックした後、右側フォームの内容が「本当に」前の明細から
+  // 変化したことを確認する。行の選択クラス(x-grid3-row-selected)だけでは、
+  // パネルの内容更新より先に付いてしまうことがあり、それだけで「準備OK」と
+  // 判定すると、前の明細の古いデータのまま処理してしまう危険があるため、
+  // 「内容が変化したこと」を必須条件にする。
+  // 変化しない場合は1回だけ再クリックしてリトライし、それでも変化しなければ
+  // 呼び出し元でエラーとして扱い、保存せずスキップさせる。
+  async function waitForGenuineFormUpdate(expenseRow, clickCell, prevSnapshot, isFirstLine) {
+    const checkChanged = () => {
+      if (!hasVisibleExpenseForm()) return false;
+      if (isFirstLine) return true;
+      const current = JSON.stringify(extractFormDetails(true));
+      return current !== prevSnapshot;
+    };
+
+    // ★追加: 200msごとの状態タイムラインを記録する
+    const timeline = [];
+    const recordTick = () => {
+      timeline.push(window.RyohiApp.extractor.captureQuickStateSnapshot());
+    };
+
+    const waitWithTimeline = async (timeoutMs) => {
+      const startTime = Date.now();
+      while (Date.now() - startTime < timeoutMs) {
+        recordTick();
+        if (checkChanged()) return true;
+        await sleep(200);
+      }
+      recordTick();
+      return false;
+    };
+
+    let ok = await waitWithTimeline(3000);
+    if (ok || isFirstLine) {
+      if (!ok) console.warn("【行選択タイムライン】(1回目失敗・isFirstLine)", timeline);
+      return { ok, retried: false, timeline };
+    }
+
+    await scrollIntoViewAndSettle(expenseRow, { block: "center" });
+    if (typeof clickCell.click === "function") clickCell.click();
+    await sleep(600);
+
+    ok = await waitWithTimeline(3000);
+
+    if (!ok) {
+      console.warn("【行選択タイムライン・最終結果】", JSON.stringify(timeline, null, 2));
+    }
+
+    return { ok, retried: true, timeline };
+  }
+
   async function processOneReport(globalReportIndex, targetRow, colMap, rulesBundle, logRecords, statusEl, totalLabel) {
     const r = globalReportIndex;
 
@@ -266,7 +319,8 @@ window.RyohiApp = window.RyohiApp || {};
 
     const cellsInRow = Array.from(targetRow.querySelectorAll(".x-grid3-cell-inner"));
     const titleCell = cellsInRow.find((c) => c.innerText.trim().length > 3) || targetRow;
-    targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+
+    await scrollIntoViewAndSettle(targetRow, { block: "center" });
     simulateExtClick(titleCell, CONFIG.reportOpenAction);
 
     const opened = await waitForCondition(() => isReportDetailScreen(), CONFIG.timeoutMs, 200);
@@ -276,7 +330,8 @@ window.RyohiApp = window.RyohiApp || {};
 
     await waitForCondition(() => getLeftExpenseRows().length > 0, 4000, 200);
     const leftRows = getLeftExpenseRows();
-    const reportHeader = extractReportHeader();
+    // ★変更: レポート名の描画が遅れているケースがあったため、取得できるまで少し待つ
+    const reportHeader = await window.RyohiApp.extractor.waitAndExtractReportHeader(3000);
 
     const targetLineCount =
       CONFIG.maxExpenseLines > 0 ? Math.min(leftRows.length, CONFIG.maxExpenseLines) : leftRows.length;
@@ -294,14 +349,51 @@ window.RyohiApp = window.RyohiApp || {};
       const expenseRow = latestRows[i];
       if (!expenseRow) break;
 
+      // ★追加: 一覧表示の時点(明細を開く前)での「経費タイプ」列のテキストを取得しておく。
+      // 以降、スキップ・エラーとなった場合でも、ログの「経費タイプ」欄を空のままにせず
+      // ここで取得した値を使って埋める。
+      const expenseTypeTextFromList = window.RyohiApp.extractor.getExpenseTypeTextFromRow(expenseRow);
+
+      if (CONFIG.targetExpenseTypePrefixes.length > 0) {
+        const listPrefix = expenseTypeTextFromList.charAt(0).toUpperCase();
+        if (listPrefix && !CONFIG.targetExpenseTypePrefixes.includes(listPrefix)) {
+          const record = buildErrorLogRecord(
+            r,
+            i,
+            reportHeader,
+            listRowData,
+            effectiveKubun,
+            taishoReason,
+            `一覧表示の時点で経費タイプの先頭文字(${listPrefix})がconfig.jsonのtargetExpenseTypePrefixes(${CONFIG.targetExpenseTypePrefixes.join(
+              ", "
+            )})に含まれないため、明細を開かずスキップしました`
+          );
+          record["経費タイプ"] = expenseTypeTextFromList; // ★追加
+          record["ステータス"] = "スキップ";
+          logRecords.push(record);
+
+          statusEl.textContent = `処理中: レポート ${r + 1}/${totalLabel}件目（${i + 1}/${targetLineCount}明細・対象外行）`;
+          if (i < targetLineCount - 1) await sleep(200);
+          continue;
+        }
+      }
+
       const prevSnapshot = JSON.stringify(extractFormDetails(true));
       const expenseCells = Array.from(expenseRow.querySelectorAll(".x-grid3-cell-inner"));
+
       const clickCell =
-        expenseCells.find((c) => !c.querySelector(".x-grid3-row-checker") && c.innerText.trim() !== "") ||
+        expenseCells.find((c) => {
+          const td = c.closest("td");
+          const tdClassName = td ? td.className : "";
+          const isCheckerColumn =
+            tdClassName.indexOf("row-checker") !== -1 || (c.className || "").indexOf("row-checker") !== -1;
+          if (isCheckerColumn) return false;
+          return c.innerText.trim() !== "";
+        }) ||
         expenseCells[0] ||
         expenseRow;
 
-      expenseRow.scrollIntoView({ behavior: "smooth", block: "center" });
+      await scrollIntoViewAndSettle(expenseRow, { block: "center" });
       simulateExtClick(clickCell, "click");
       if (typeof clickCell.click === "function") clickCell.click();
 
@@ -309,13 +401,59 @@ window.RyohiApp = window.RyohiApp || {};
 
       await dismissUnsavedChangesDialogIfPresent(!CONFIG.dryRun);
 
-      const tabReady = await ensureExpenseDetailTabActive(CONFIG.timeoutMs);
+      let tabResult = await ensureExpenseDetailTabActive(CONFIG.timeoutMs);
+      let tabReady = tabResult.ready;
+      let recoveryNote = "";
+
+      if (!tabReady && tabResult.reason === "not-expense-line") {
+        logDiagnostics(
+          `レポート${r + 1}-明細${i + 1}: この行には「経費精算」タブが存在せず(サマリー表示のみ)、通常の経費明細ではないと判断してスキップします`,
+          expenseRow
+        );
+
+        const record = buildErrorLogRecord(
+          r,
+          i,
+          reportHeader,
+          listRowData,
+          effectiveKubun,
+          taishoReason,
+          "この行は経費明細ではないと判断されたためスキップしました(レポート末尾の合計行等の可能性)"
+        );
+        record["経費タイプ"] = expenseTypeTextFromList; // ★追加
+        record["ステータス"] = "スキップ";
+        logRecords.push(record);
+
+        statusEl.textContent = `処理中: レポート ${r + 1}/${totalLabel}件目（${i + 1}/${targetLineCount}明細・対象外行）`;
+        if (i < targetLineCount - 1) await sleep(400);
+        continue;
+      }
+
+      if (!tabReady && !doesExpenseDetailTabExistInDom()) {
+        logDiagnostics(
+          `レポート${r + 1}-明細${i + 1}: 「経費精算」タブがDOM上から消失していたため、行の再クリックによる復旧を試みます`,
+          expenseRow
+        );
+
+        await scrollIntoViewAndSettle(expenseRow, { block: "center" });
+        if (typeof clickCell.click === "function") clickCell.click();
+        await sleep(700);
+        await dismissUnsavedChangesDialogIfPresent(!CONFIG.dryRun);
+
+        tabResult = await ensureExpenseDetailTabActive(CONFIG.timeoutMs);
+        tabReady = tabResult.ready;
+
+        recoveryNote = tabReady
+          ? "「経費精算」タブが一度消失しましたが、行の再クリックにより自動復旧しました"
+          : "「経費精算」タブが消失し、再クリックによる復旧にも失敗しました";
+      }
 
       if (!tabReady) {
-        const reasonText = `${CONFIG.timeoutMs / 1000}秒以内に「経費タイプ」の値を取得できなかったため、この明細をスキップしました`;
-        logDiagnostics(`レポート${r + 1}-明細${i + 1}: ${reasonText}`);
+        const reasonText = recoveryNote || `${CONFIG.timeoutMs / 1000}秒以内に「経費タイプ」の値を取得できなかったため、この明細をスキップしました`;
+        logDiagnostics(`レポート${r + 1}-明細${i + 1}: ${reasonText}`, expenseRow);
 
         const record = buildErrorLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, reasonText);
+        record["経費タイプ"] = expenseTypeTextFromList; // ★追加
         const dialogNote = buildSuppressedDialogNote(dialogCountBeforeLine);
         if (dialogNote) record["詳細"] = `${record["詳細"]} ／ ${dialogNote}`;
         logRecords.push(record);
@@ -331,22 +469,28 @@ window.RyohiApp = window.RyohiApp || {};
         continue;
       }
 
-      const formReady = await waitForCondition(() => {
-        if (!hasVisibleExpenseForm()) return false;
-        if (i > 0) {
-          const currentSnapshot = JSON.stringify(extractFormDetails(true));
-          const isRowSelected = expenseRow.classList.contains("x-grid3-row-selected");
-          return currentSnapshot !== prevSnapshot || isRowSelected;
-        }
-        return true;
-      }, 3000, 200);
+      const { ok: formReady, retried: formRetried } = await waitForGenuineFormUpdate(
+        expenseRow,
+        clickCell,
+        prevSnapshot,
+        i === 0
+      );
 
       let result;
       if (!formReady) {
-        logDiagnostics(`レポート${r + 1}-明細${i + 1}: 明細フォームが表示されませんでした`);
+        const reasonText = formRetried
+          ? "行選択後、再クリックしても前の明細から内容が変化しなかったため、誤入力防止のためスキップしました(要:Concur画面での目視確認)"
+          : "明細フォームが表示されませんでした";
+        logDiagnostics(`レポート${r + 1}-明細${i + 1}: ${reasonText}`, expenseRow);
+
+        const selDiag = window.RyohiApp.extractor.captureRowSelectionDiagnostics(expenseRow, clickCell);
+        console.warn(
+          `【Concur旅費入力補助バッチ 行選択診断】レポート${r + 1}-明細${i + 1}: ${JSON.stringify(selDiag, null, 2)}`
+        );
+
         result = {
           status: "エラー",
-          detail: "明細フォーム表示タイムアウト",
+          detail: reasonText,
           saveStatus: "未保存",
           formDetails: {},
           plan: null,
@@ -359,9 +503,16 @@ window.RyohiApp = window.RyohiApp || {};
 
       const record = buildResultLogRecord(r, i, reportHeader, listRowData, effectiveKubun, taishoReason, result);
 
+      // ★追加: フォーム取得失敗などで result.formDetails が空だった場合、
+      // ログの「経費タイプ」欄が空になってしまうため、一覧表示時点で取得した値で補完する。
+      if (!record["経費タイプ"]) {
+        record["経費タイプ"] = expenseTypeTextFromList;
+      }
+
       const dialogNote = buildSuppressedDialogNote(dialogCountBeforeLine);
-      if (dialogNote) {
-        record["詳細"] = record["詳細"] ? `${record["詳細"]} ／ ${dialogNote}` : dialogNote;
+      const notes = [dialogNote, recoveryNote].filter(Boolean).join(" ／ ");
+      if (notes) {
+        record["詳細"] = record["詳細"] ? `${record["詳細"]} ／ ${notes}` : notes;
       }
 
       logRecords.push(record);
@@ -415,10 +566,19 @@ window.RyohiApp = window.RyohiApp || {};
     );
   }
 
-  async function runBatchAssistant(rulesBundle, dirHandle, statusEl, selectedLimit) {
+   async function runBatchAssistant(rulesBundle, dirHandle, statusEl, selectedLimit) {
+    // 実行開始時にコンソールをクリアし、前回実行時のログと混在しないようにする
+    console.clear();
+    console.log(
+      "%c【Concur旅費入力補助バッチ】処理を開始します",
+      "color:#2563eb; font-weight:bold; font-size:14px;"
+    );
+
     const maxReportsLimit = selectedLimit > 0 ? selectedLimit : CONFIG.maxReports;
     const initialRows = getVisibleReportRows();
     if (initialRows.length === 0) {
+      // ★変更: これは実行開始前の前提チェックであり、ユーザーがその場にいる想定のため
+      // alertのまま残す(開始直後なので無人運用時の支障にはならない)。
       alert("検索結果の行が見つかりませんでした。検索結果一覧画面で実行してください。");
       return;
     }
@@ -427,7 +587,6 @@ window.RyohiApp = window.RyohiApp || {};
     const baseTimestamp = buildTimestamp();
     let logRecords = [];
     let logPartNo = CONFIG.maxReportsPerLogFile > 0 ? 1 : null;
-    // ★追加: 現在のファイルに何レポート分が入っているかを数えるカウンタ(行数ではなくレポート数)
     let reportsInCurrentFile = 0;
     const savedFilenames = [];
     let processedReports = 0;
@@ -435,8 +594,6 @@ window.RyohiApp = window.RyohiApp || {};
     const totalLabel = maxReportsLimit > 0 ? maxReportsLimit : "全件";
     const startTime = Date.now();
 
-    // ★変更: 「レポート件数」基準で分割判定するヘルパーに変更。
-    // force=trueの場合は件数に関わらず必ず書き出す(最終フラッシュ用)。
     async function flushLogRecordsIfNeeded(force) {
       if (!dirHandle) return;
       const shouldFlushByReportCount =
@@ -498,7 +655,7 @@ window.RyohiApp = window.RyohiApp || {};
             }
 
             processedReports++;
-            reportsInCurrentFile++; // ★追加: このレポート分を「現在のファイルの集計」に加算
+            reportsInCurrentFile++;
 
             await flushLogRecordsIfNeeded(false);
 
@@ -550,19 +707,25 @@ window.RyohiApp = window.RyohiApp || {};
     const filenamesSummary = savedFilenames.length > 0 ? savedFilenames.join(", ") : "(保存なし)";
     const elapsedMin = ((Date.now() - startTime) / 60000).toFixed(1);
 
+    // ★変更: 完了・中止をalert()で知らせていたのを、console.logへの記録のみに変更。
+    // 「終業時に起動して帰る」運用を想定し、処理完了後に誰もいなくても
+    // alertがJS実行をブロックし続けることがないようにする。
+    // 結果はステータスパネルの文言とコンソールログ、CSVログで翌朝確認する想定。
     if (abortedReason) {
       statusEl.style.color = "#fca5a5";
       statusEl.textContent = `【中止】${abortedReason}`;
-      alert(
-        `処理を中止しました。\n理由: ${abortedReason}\n\n累計処理: ${processedReports}件 / 経過: ${elapsedMin}分\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログファイル: ${filenamesSummary}`
+      console.error(
+        `%c【Concur旅費入力補助バッチ】処理を中止しました。\n理由: ${abortedReason}\n\n累計処理: ${processedReports}件 / 経過: ${elapsedMin}分\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログファイル: ${filenamesSummary}`,
+        "color:#ef4444; font-weight:bold;"
       );
     } else {
       statusEl.style.color = "#86efac";
       statusEl.textContent = `完了！累計 ${processedReports}件処理`;
-      alert(
-        `処理が完了しました。\n累計処理: ${processedReports}件 / 経過: ${elapsedMin}分\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログファイル: ${filenamesSummary}\n\n${
+      console.log(
+        `%c【Concur旅費入力補助バッチ】処理が完了しました。\n累計処理: ${processedReports}件 / 経過: ${elapsedMin}分\n抑制したブラウザ標準ダイアログ: ${totalSuppressedDialogs}件\nログファイル: ${filenamesSummary}\n${
           CONFIG.dryRun ? "※テストモードのため実際の保存は行っていません。" : "※保存を実行しました。"
-        }`
+        }`,
+        "color:#16a34a; font-weight:bold;"
       );
     }
   }

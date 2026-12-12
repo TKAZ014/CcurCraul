@@ -161,6 +161,58 @@ window.RyohiApp = window.RyohiApp || {};
     return matched ? matched.textContent.trim() : "";
   }
 
+  // ★追加: 要素が「タブを閉じる(×)」ボタン自身、またはその内部にある場合はtrueを返す。
+  // ExtJSのタブ<li>内には閉じるボタン(a.x-tab-strip-close)と本体(a.x-tab-right)の
+  // 2つの<a>タグが存在し、DOM順では閉じるボタンが先にあるため、
+  // querySelector("a")だけで取得すると誤ってこちらを拾ってしまう危険がある。
+  function isCloseTabAnchor(el) {
+    if (!el) return false;
+    if (el.classList && el.classList.contains("x-tab-strip-close")) return true;
+    return Boolean(el.closest && el.closest(".x-tab-strip-close"));
+  }
+
+  // ★追加: タブの<li>要素から、安全にクリック対象(閉じるボタンではない<a>)を取得する。
+  //   1. a.x-tab-right があればそれを使う(通常ケース)
+  //   2. 無い場合でも、closeボタンでない<a>要素を探して使う(フォールバックの安全化)
+  //   3. <a>要素が1つも無い場合のみ、最終手段として<li>自体を返す
+  function getSafeTabClickTarget(tabLi) {
+    if (!tabLi) return null;
+    const rightAnchor = tabLi.querySelector("a.x-tab-right");
+    if (rightAnchor && !isCloseTabAnchor(rightAnchor)) return rightAnchor;
+
+    const allAnchors = Array.from(tabLi.querySelectorAll("a"));
+    const safeAnchor = allAnchors.find((a) => !isCloseTabAnchor(a));
+    if (safeAnchor) return safeAnchor;
+
+    return tabLi;
+  }
+
+  // ★追加: ExtJSの読み込み中マスクが表示されているか判定する。
+  // 行クリック直後などにAjax応答が返る前に次の操作をしてしまうと、
+  // タブパネルの再構築処理と競合し「経費精算」タブの消失につながっていると推測されるため、
+  // 「次に進んでよいか」の判断材料として使う。
+  function isLoadingMaskVisible() {
+    const masks = Array.from(
+      document.querySelectorAll(".ext-el-mask, .x-mask, .ext-el-mask-msg, .x-mask-msg")
+    );
+    return masks.some((m) => isElementVisible(m));
+  }
+
+  async function waitForLoadingMaskToClear(timeoutMs = 4000, intervalMs = 150) {
+    return waitForCondition(() => !isLoadingMaskVisible(), timeoutMs, intervalMs);
+  }
+
+  // ★追加: scrollIntoViewの"smooth"はアニメーションで非同期に完了するため、
+  // 直後にgetBoundingClientRect()で座標を取得するとズレた(スクロール前の)座標を
+  // 取得してしまい、クリックが意図した要素からズレる危険がある。
+  // "auto"(即時)でスクロールし、レイアウト確定のための短い待機を入れることで、
+  // クリック座標のズレを防ぐ。
+  async function scrollIntoViewAndSettle(element, options = { block: "center" }) {
+    if (!element) return;
+    element.scrollIntoView({ behavior: "auto", block: options.block || "center" });
+    await sleep(150);
+  }
+
   window.RyohiApp.dom = {
     sleep,
     isElementVisible,
@@ -178,5 +230,10 @@ window.RyohiApp = window.RyohiApp || {};
     getSuppressedNativeDialogCount,
     findPagingButtonByClass,
     getPagingInfoText,
+    isCloseTabAnchor,          // ★追加
+    getSafeTabClickTarget,     // ★追加
+    isLoadingMaskVisible, 
+    waitForLoadingMaskToClear,
+    scrollIntoViewAndSettle,
   };
 })();

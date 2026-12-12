@@ -17,7 +17,7 @@
     "restDurationMs": "restIntervalReports で指定した件数ごとに挟む小休止の時間(ミリ秒)。"
   },
 
-  "maxReports": 1000,
+  "maxReports": 10,
   "maxExpenseLines": 30,
   "dryRun": false,
   "stopOnExpenseTypeTimeout": false,
@@ -28,7 +28,7 @@
     "08": "研究"
   },
   "allKnownSourceCodes": ["01", "02", "03", "04", "05", "0601", "0602", "0701", "0702", "08", "09", "10", "12", "1301", "1302", "1303", "1304", "14", "15", "16", "17", "19", "20", "21", "80"],
-  "targetSourceCodes": ["1301", "1302", "1303", "1304"],
+  "targetSourceCodes": ["01","1301", "1302", "1303", "1304"],
   "targetExpenseTypePrefixes": ["A"],
   "maxReportsPerLogFile": 50,
   "progressLogIntervalReports": 10,

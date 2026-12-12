@@ -75,10 +75,10 @@
 
       await runBatchAssistant(rulesBundle, dirHandle, statusText, selectedLimit);
 
-      limitSelect.disabled = false;
-      startBtn.disabled = false;
-      startBtn.style.background = "#2563eb";
-      startBtn.textContent = "再実行する";
+      // ★変更: 処理が例外なく終了したら(完了・中止のどちらでも)、
+      // 「終了しました」のアラートを閉じた後にパネル自体を自動で削除する。
+      // これにより「再実行する」ボタンが表示されたまま残ることがなくなる。
+      panel.remove();
     } catch (err) {
       limitSelect.disabled = false;
       startBtn.disabled = false;
